@@ -1,0 +1,42 @@
+flowchart TB
+    subgraph RUNTIME[Runtime containers and managed services]
+        WEB[frontend: React application]
+        API[api: NestJS application]
+        PG[(postgres: PostgreSQL with pgvector)]
+        REDIS[(redis: BullMQ queue backend and optional cache)]
+        WD[worker-document: Node.js BullMQ processors]
+        WA[worker-analytics: Node.js BullMQ processors]
+        WP[worker-procurement: Node.js BullMQ processors]
+        AI[ai-service: private Python inference API]
+        S3[(AWS S3 private storage)]
+        MLFLOW[Optional MLflow registry]
+    end
+    WEB --> API
+    API --> PG
+    API --> S3
+    API --> REDIS
+    REDIS --> WD
+    REDIS --> WA
+    REDIS --> WP
+    WD --> AI
+    WA --> AI
+    WP --> AI
+    WD --> PG
+    WA --> PG
+    WP --> PG
+    AI --> PG
+    AI --> MLFLOW
+
+    SOURCE[Git repository] --> GHA[GitHub Actions]
+    GHA --> TS[Prettier, ESLint, TypeScript type checks]
+    GHA --> NODETEST[Jest, Supertest, migration validation]
+    GHA --> PYTEST[Ruff and pytest]
+    TS --> BUILD[Build Docker images for frontend, API, workers, and AI service]
+    NODETEST --> BUILD
+    PYTEST --> BUILD
+    BUILD --> MIGRATE[Apply Prisma and reviewed SQL migrations]
+    MIGRATE --> DEPLOY[Deploy to chosen cloud or container platform]
+    DEPLOY --> ENV[Separate development, testing, staging, production]
+    ENV --> SECRET[Validate environment variables and load managed secrets]
+    SECRET --> RUNTIME
+    RULE[Deploy API and worker processes separately; keep Python services on private network] -.-> DEPLOY

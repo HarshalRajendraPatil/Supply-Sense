@@ -1,0 +1,39 @@
+flowchart TB
+    PRODUCT[SupplySense users] --> PM[Procurement manager]
+    PRODUCT --> IM[Inventory manager]
+    PRODUCT --> BA[Business owner or administrator]
+    PRODUCT --> OA[Data or operations analyst]
+
+    PM --> PM1[Manage supplier relationships and quotations]
+    PM --> PM2[Review price anomalies and supplier risk]
+    PM --> PM3[Compare suppliers and procurement recommendations]
+    PM --> PM4[Approve or modify purchases when authorized]
+
+    IM --> IM1[Monitor warehouse stock and movements]
+    IM --> IM2[Import sales and inventory data]
+    IM --> IM3[Review forecasts and low-stock alerts]
+    IM --> IM4[Request reorder recommendations]
+
+    BA --> BA1[Monitor business overview and spend]
+    BA --> BA2[Manage users and organization settings]
+    BA --> BA3[Review budgets and supplier performance]
+    BA --> BA4[Approve major recommendations]
+
+    OA --> OA1[Maintain data and imports]
+    OA --> OA2[Investigate unusual transactions]
+    OA --> OA3[Review prediction history and quality]
+    OA --> OA4[Inspect model metrics and simulations]
+
+    PM1 --> SCREENS[Shared SupplySense interface]
+    PM2 --> SCREENS
+    PM3 --> SCREENS
+    IM1 --> SCREENS
+    IM2 --> SCREENS
+    IM3 --> SCREENS
+    BA1 --> SCREENS
+    BA2 --> SCREENS
+    BA3 --> SCREENS
+    OA1 --> SCREENS
+    OA2 --> SCREENS
+    OA3 --> SCREENS
+    SCREENS --> RBAC[Backend enforces configured role permissions]

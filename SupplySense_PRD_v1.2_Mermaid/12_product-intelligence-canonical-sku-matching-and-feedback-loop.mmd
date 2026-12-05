@@ -1,0 +1,24 @@
+flowchart TD
+    DESC[Supplier product description] --> ATTR[Extract name, brand, model, dimensions, unit, pack quantity, specifications]
+    ATTR --> EMBED[Generate sentence-transformer embedding]
+    EMBED --> SEARCH[Retrieve candidate canonical products from pgvector]
+    SEARCH --> COMPARE[Compare manufacturer, model, dimensions, specs, unit, and pack quantity]
+    COMPARE --> CLASSIFY{Match confidence and attribute consistency?}
+    CLASSIFY -->|High-confidence and consistent| SUGGEST[Suggest high-confidence match]
+    CLASSIFY -->|Possible| POSSIBLE[Show possible match candidates]
+    CLASSIFY -->|Uncertain| UNCERTAIN[Flag uncertain match]
+    CLASSIFY -->|No candidate| NEW[Offer create new canonical product]
+    SUGGEST --> HUMAN[Human confirmation]
+    POSSIBLE --> HUMAN
+    UNCERTAIN --> HUMAN
+    NEW --> HUMAN
+    HUMAN --> DECIDE{Reviewer decision}
+    DECIDE -->|Confirm| MAP[Map supplier item to canonical SKU]
+    DECIDE -->|Reject| UNMAP[Reject candidate]
+    DECIDE -->|Correct or merge or separate| EDIT[Update product relationship with audit trail]
+    MAP --> FEEDBACK[Store decision, evidence, reviewer, timestamp, and reason]
+    UNMAP --> FEEDBACK
+    EDIT --> FEEDBACK
+    FEEDBACK --> EVAL[Use labeled feedback to measure precision, recall, F1, and false-match rate]
+    EVAL --> TUNE[Tune thresholds or retrain matching components]
+    TUNE --> SEARCH

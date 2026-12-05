@@ -1,0 +1,19 @@
+flowchart TD
+    INPUT[Validated demand forecast and inventory data] --> LEAD[Estimate demand over supplier lead time]
+    INPUT --> UNCERTAINTY[Read forecast uncertainty from P10 and P90 spread]
+    INPUT --> RISK[Read late-delivery probability and supplier lead-time variability]
+    INPUT --> STOCK[Read on-hand, reserved, and confirmed incoming stock]
+    UNCERTAINTY --> SAFETY[Calculate safety stock from demand uncertainty, delivery risk, and lead-time variability]
+    RISK --> SAFETY
+    ROP[Reorder point = expected lead-time demand + safety stock]
+    LEAD --> ROP
+    SAFETY --> ROP
+    STOCK --> POSITION[Inventory position = on-hand + confirmed incoming - reserved]
+    POSITION --> COMPARE{Inventory position at or below reorder point?}
+    ROP --> COMPARE
+    COMPARE -->|No| NOORDER[No reorder signal; continue monitoring]
+    COMPARE -->|Yes| GAP[Calculate indicative replenishment requirement]
+    GAP --> QUANTITY[Demand coverage + safety stock - inventory position]
+    QUANTITY --> CONSTRAINTS[Adjust for pack size, MOQ, budget, lead time, and capacity]
+    CONSTRAINTS --> PLAN[Create planning signal for optimization]
+    PLAN --> HUMAN[Not an automatic purchase order]

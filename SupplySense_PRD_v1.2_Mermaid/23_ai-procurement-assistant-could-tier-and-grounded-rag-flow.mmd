@@ -1,0 +1,27 @@
+flowchart TD
+    USER[User asks procurement question] --> PRIORITY{Assistant included in current MVP schedule?}
+    PRIORITY -->|No| ALTERNATIVE[Use dashboards, filters, and standard reports]
+    PRIORITY -->|Yes| AUTH[Authenticate user and resolve organization permissions]
+    AUTH --> INTENT[LLM interprets intent]
+    INTENT --> TOOL[Select approved backend tool]
+    TOOL --> T1[get_inventory_status]
+    TOOL --> T2[get_demand_forecast]
+    TOOL --> T3[get_supplier_risk]
+    TOOL --> T4[get_price_anomalies]
+    TOOL --> T5[compare_suppliers or get_recommendation]
+    TOOL --> T6[get_procurement_policy]
+    T1 --> BACKEND[Controlled NestJS tool handler]
+    T2 --> BACKEND
+    T3 --> BACKEND
+    T4 --> BACKEND
+    T5 --> BACKEND
+    T6 --> BACKEND
+    BACKEND --> CHECK[Tenant and role authorization inside every tool]
+    CHECK --> DATA[Retrieve validated database records, predictions, or RAG evidence]
+    DATA --> RESPONSE[LLM summarizes and explains only retrieved evidence]
+    RESPONSE --> VALIDATE[Validate factual and numeric claims against tool responses]
+    VALIDATE --> GROUNDED{Grounded and authorized?}
+    GROUNDED -->|No| LIMIT[Return limitation or ask for authorized evidence]
+    GROUNDED -->|Yes| ANSWER[Return answer with links to source records]
+    ANSWER --> UI[Display evidence references and distinguish facts, predictions, and explanation]
+    RULE[LLM must not invent prices, stock, probabilities, forecasts, or recommendations] -.-> VALIDATE

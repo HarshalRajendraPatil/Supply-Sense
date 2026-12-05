@@ -1,0 +1,64 @@
+flowchart TB
+    subgraph PRODUCERS[NestJS producers and schedulers]
+        P1[Document upload event]
+        P2[Prediction run]
+        P3[Manual user request]
+        P4[Scheduled monitoring or simulation]
+    end
+    subgraph QUEUES[Redis and BullMQ queues]
+        Q1[document-processing]
+        Q2[product-matching]
+        Q3[forecasting]
+        Q4[price-anomaly-detection]
+        Q5[supplier-risk]
+        Q6[procurement-optimization]
+        Q7[llm-report-generation]
+        Q8[notifications]
+        Q9[data-import]
+        Q10[simulation]
+        Q11[model-monitoring]
+    end
+    subgraph PROCESSORS[Node.js BullMQ processors]
+        W1[Document processor]
+        W2[Matching processor]
+        W3[Analytics processors]
+        W4[Optimization processor]
+        W5[Assistant and report processor]
+        W6[Notification processor]
+        W7[Simulation and monitoring processor]
+    end
+    PG[(PostgreSQL processing_jobs and workflow_runs)]
+    PY[Private Python AI service endpoints]
+    P1 --> Q1
+    P2 --> Q3
+    P2 --> Q4
+    P2 --> Q5
+    P2 --> Q6
+    P3 --> Q9
+    P4 --> Q10
+    P4 --> Q11
+    Q1 --> W1
+    Q2 --> W2
+    Q3 --> W3
+    Q4 --> W3
+    Q5 --> W3
+    Q6 --> W4
+    Q7 --> W5
+    Q8 --> W6
+    Q9 --> W1
+    Q10 --> W7
+    Q11 --> W7
+    W1 --> PY
+    W2 --> PY
+    W3 --> PY
+    W4 --> PY
+    W5 --> PY
+    W7 --> PY
+    W1 --> PG
+    W2 --> PG
+    W3 --> PG
+    W4 --> PG
+    W5 --> PG
+    W6 --> PG
+    W7 --> PG
+    NOTE[Keep payloads small: identifiers, references, idempotency and correlation IDs; keep files and large datasets in S3 or PostgreSQL] -.-> Q1

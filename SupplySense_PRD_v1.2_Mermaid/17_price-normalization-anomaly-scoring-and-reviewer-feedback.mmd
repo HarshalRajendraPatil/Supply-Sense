@@ -1,0 +1,18 @@
+flowchart TD
+    TX[Purchase transaction and supplier quote history] --> JOIN[Resolve canonical SKU and supplier identity]
+    JOIN --> NORMALIZE[Normalize price to comparable base unit]
+    NORMALIZE --> ADJUST[Account for pack size, unit, currency, tax, discount, and specifications]
+    ADJUST --> FEATURES[Build supplier and SKU price history features]
+    FEATURES --> SCORE[Isolation Forest plus robust median and IQR comparisons]
+    SCORE --> ANOMALY[Create anomaly with score, reference range, model version, and evidence]
+    ANOMALY --> ALERT[Notify procurement manager without alleging misconduct]
+    ALERT --> REVIEW[Reviewer opens supporting transactions]
+    REVIEW --> DECISION{Reviewer decision}
+    DECISION -->|Legitimate variation| LEGIT[Mark legitimate]
+    DECISION -->|Investigate| INVEST[Mark requires investigation]
+    DECISION -->|Dismiss| DISMISS[Dismiss with reason]
+    LEGIT --> LABEL[Store decision, reviewer, timestamp, and reason as labeled history]
+    INVEST --> LABEL
+    DISMISS --> LABEL
+    LABEL --> EVALUATE[Measure precision, recall, false-positive rate, and review acceptance]
+    EVALUATE --> TUNE[Tune detection thresholds or model]

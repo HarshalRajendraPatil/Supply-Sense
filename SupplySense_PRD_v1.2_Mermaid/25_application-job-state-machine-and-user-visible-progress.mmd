@@ -1,0 +1,24 @@
+flowchart TD
+    CREATE[NestJS creates processing_jobs record] --> QUEUED[Queued]
+    QUEUED --> RUNNING[Running]
+    RUNNING --> REVIEW[Awaiting review]
+    RUNNING --> COMPLETE[Completed]
+    RUNNING --> PARTIAL[Partially completed where useful partial results are accepted]
+    RUNNING --> FAILED[Failed]
+    QUEUED --> CANCELLED[Cancelled]
+    FAILED --> ELIGIBLE{Retry eligible, authorized, and idempotent?}
+    ELIGIBLE -->|Yes| RETRY[Create retry attempt and requeue stage]
+    ELIGIBLE -->|No| OPERATOR[Operator review or terminal failure]
+    RETRY --> QUEUED
+    REVIEW --> COMPLETE
+    REVIEW --> FAILED
+    PARTIAL --> COMPLETE
+    API[Authorized job status API] --> UI[Frontend polls status or receives SSE]
+    QUEUED --> API
+    RUNNING --> API
+    REVIEW --> API
+    COMPLETE --> API
+    PARTIAL --> API
+    FAILED --> API
+    CANCELLED --> API
+    SAFE[Expose progress and safe error code only; keep raw BullMQ details and stack traces private] -.-> API

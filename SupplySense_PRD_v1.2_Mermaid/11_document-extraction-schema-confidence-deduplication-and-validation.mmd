@@ -1,0 +1,20 @@
+flowchart TD
+    FILE[Uploaded PDF, PNG, JPEG, CSV, or XLSX] --> TYPE[Classify invoice, purchase order, quotation, or delivery receipt]
+    TYPE --> EXTRACT[Extract text, tables, and key-value fields]
+    EXTRACT --> ENTITIES[Identify invoice number, supplier, dates, product, quantity, unit price, tax, total, payment terms]
+    ENTITIES --> EXTRA[Extract GSTIN or other tax registration when present, discounts, currency, units, and document type]
+    EXTRA --> SCHEMA[Validate structured output schema]
+    SCHEMA --> BUSINESS[Validate business rules and arithmetic consistency]
+    BUSINESS --> CONF[Attach confidence, source document, page or region, and validation status]
+    CONF --> DUPHASH[Compare organization-scoped cryptographic file hash]
+    DUPHASH --> DUPKEY[Check supplier, invoice number, date, and total amount]
+    DUPKEY --> DUP{Possible duplicate?}
+    DUP -->|Yes| DUPREVIEW[Flag duplicate candidate; do not create duplicate financial records]
+    DUP -->|No| CURRENCY[Preserve currency per document and transaction]
+    CURRENCY --> REVIEW[Send low-confidence or contradictory fields to human review]
+    REVIEW --> SAVE[Save pending normalized record]
+    DUPREVIEW --> REVIEW
+    SAVE --> APPROVE{User confirms?}
+    APPROVE -->|Yes| RECORD[Persist approved procurement record]
+    APPROVE -->|No| CORRECT[Correct fields or reject]
+    CORRECT --> REVIEW

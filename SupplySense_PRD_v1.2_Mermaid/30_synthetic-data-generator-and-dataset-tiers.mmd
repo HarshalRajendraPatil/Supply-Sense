@@ -1,0 +1,22 @@
+flowchart TD
+    SEED[Configured random seed] --> GENERATOR[Deterministic synthetic data generator]
+    GENERATOR --> MASTER[Generate 250 products, 20 suppliers, and 3 warehouses]
+    MASTER --> PRODUCTS[Demand archetypes: seasonal, stable, growing, intermittent]
+    MASTER --> VOLUME[250 SKUs, 20 suppliers, 3 warehouses, hundreds of thousands of sales rows, 3000 to 10000 PO lines]
+    MASTER --> SUPPLIERS[Hidden supplier behavior: reliable, seasonal delay, deteriorating, price volatile]
+    PRODUCTS --> SALES[Generate 24 to 36 months of demand history]
+    SUPPLIERS --> PO[Generate purchase orders and delivery outcomes]
+    SUPPLIERS --> PRICES[Generate supplier price histories]
+    PRICES --> LABELS[Inject labeled anomalies and legitimate hard-negative price changes]
+    PO --> DOCS[Render sample invoices and purchase orders with varied templates and noise]
+    SALES --> MODEL[Model dataset]
+    LABELS --> MODEL
+    DOCS --> MODEL
+    MODEL --> HOLDOUT[Chronological holdouts and supplier holdouts where practical]
+    HOLDOUT --> TRAIN[Training and evaluation]
+    MASTER --> LOAD[Separate load-test dataset]
+    LOAD --> SCALE[Several million sales_history and inventory_movements rows]
+    SCALE --> DBTEST[Benchmark bulk imports, queries, indexes, and partitioning]
+    GENERATOR --> LABELSEP[Keep hidden parameters and ground truth separate from model inputs]
+    LABELSEP --> ANTI[Prevent circular evaluation and label leakage]
+    MODEL --> DEMO[Clearly label all synthetic data in demo environment]

@@ -1,0 +1,22 @@
+flowchart TD
+    SOURCE[Purchase orders and delivery outcomes] --> LABEL[Define late delivery as actual date after promised date]
+    LABEL --> GRACE[Apply explicitly configured grace period if used]
+    GRACE --> FEATURES[Build point-in-time features only]
+    FEATURES --> F1[Historical late rate, delay average, and variability]
+    FEATURES --> F2[Order count, quantity, category, season, and recent performance]
+    FEATURES --> F3[Quoted lead time and fulfillment rate]
+    F1 --> DATA[Training and inference dataset]
+    F2 --> DATA
+    F3 --> DATA
+    DATA --> SUFF{Enough historical evidence?}
+    SUFF -->|No| INSUFF[Show insufficient-data state; do not invent a risk score]
+    SUFF -->|Yes| MODEL[XGBoost classifier; compare Random Forest and Logistic Regression baseline]
+    MODEL --> PROB[Predict calibrated late-delivery probability]
+    PROB --> THRESH[Apply validated configurable risk thresholds]
+    THRESH --> LOW[Low: below 20 percent example]
+    THRESH --> MED[Medium: 20 to 50 percent example]
+    THRESH --> HIGH[High: above 50 percent example]
+    LOW --> SAVE[Store prediction, model version, timestamp, and supporting metrics]
+    MED --> SAVE
+    HIGH --> SAVE
+    SAVE --> EVAL[Evaluate precision, recall, F1, ROC-AUC, PR-AUC, calibration, and segment performance]

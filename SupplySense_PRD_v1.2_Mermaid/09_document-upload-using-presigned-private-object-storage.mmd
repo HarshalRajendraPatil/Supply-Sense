@@ -1,0 +1,17 @@
+flowchart TD
+    USER[User selects document type and file] --> INIT[POST documents upload initiate]
+    INIT --> NEST[NestJS authenticates user and checks tenant permission]
+    NEST --> DOCREC[Create document record in PostgreSQL]
+    DOCREC --> URL[Return short-lived presigned S3 URL]
+    URL --> BROWSER[Browser uploads directly to private S3]
+    BROWSER --> COMPLETE[POST documents upload complete]
+    COMPLETE --> VERIFY[Verify object exists, metadata, MIME signature, size, checksum]
+    VERIFY --> VALID{File valid and upload complete?}
+    VALID -->|No| REJECT[Reject upload and record safe validation reason]
+    VALID -->|Yes| TX[Single PostgreSQL transaction]
+    TX --> JOB[Create durable processing_jobs row]
+    TX --> OUTBOX[Create outbox_events row]
+    OUTBOX --> DISPATCH[Outbox dispatcher publishes event]
+    DISPATCH --> BULL[BullMQ document-processing queue]
+    BULL --> ACCEPT[Return application job ID and status endpoint]
+    REJECT --> STATUS[Expose safe document error state]

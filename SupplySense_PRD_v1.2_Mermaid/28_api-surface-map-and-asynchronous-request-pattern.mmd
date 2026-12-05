@@ -1,0 +1,33 @@
+flowchart TB
+    CLIENT[React frontend] --> API[Versioned NestJS REST API: api v1]
+    API --> AUTH[Auth: register, login, refresh, logout, me]
+    API --> PRODUCTS[Products: CRUD, list, match, confirm]
+    API --> SUPPLIERS[Suppliers: CRUD, metrics, risk]
+    API --> DOCS[Documents: upload initiate, upload complete, list, status, extraction, approve]
+    API --> INVENTORY[Inventory: read, movements, alerts, CSV import]
+    API --> FORECAST[Forecasts: generate, list, history, metrics, performance]
+    API --> ANOM[Anomalies: list, details, review, scan]
+    API --> PROC[Recommendations: generate, list, details, modify, approve, reject]
+    API --> SIM[Simulations: create, retrieve status and results]
+    API --> ASSIST[Assistant: chat and conversations, if enabled]
+    API --> JOBS[Jobs: list, status, eligible retry]
+    AUTH --> PG[(PostgreSQL and Prisma)]
+    PRODUCTS --> PG
+    SUPPLIERS --> PG
+    DOCS --> PG
+    INVENTORY --> PG
+    FORECAST --> PG
+    ANOM --> PG
+    PROC --> PG
+    SIM --> PG
+    ASSIST --> PG
+    JOBS --> PG
+    DOCS --> QUEUE[Create or publish background work]
+    FORECAST --> QUEUE
+    ANOM --> QUEUE
+    PROC --> QUEUE
+    SIM --> QUEUE
+    ASSIST --> QUEUE
+    QUEUE --> RETURN[Return job or operation ID for long-running work]
+    RETURN --> STATUS[Frontend retrieves authorized job status or receives SSE]
+    API --> STANDARDS[DTO validation, status codes, pagination, authorization, rate limits, request IDs]

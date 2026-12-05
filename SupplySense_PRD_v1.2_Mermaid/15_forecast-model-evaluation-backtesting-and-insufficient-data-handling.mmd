@@ -1,0 +1,20 @@
+flowchart TD
+    DATA[Historical demand series] --> HISTORY{Sufficient product history?}
+    HISTORY -->|No| WARNING[Show data-insufficient warning and baseline fallback]
+    HISTORY -->|Yes| SPLIT[Create chronological rolling or expanding-window backtests]
+    SPLIT --> TRAIN[Train or load forecasting model using past data only]
+    TRAIN --> PRED[Generate predictions and quantiles for future holdout windows]
+    PRED --> ACTUAL[Compare with realized demand]
+    ACTUAL --> METRICS[Calculate MAE, RMSE, WAPE, and forecast bias]
+    ACTUAL --> INTERVAL[Calculate nominal 80 percent interval coverage]
+    PRED --> PINBALL[Calculate pinball loss for quantile forecasts]
+    BASELINE[Last-period, moving-average, and seasonal-naive baselines] --> COMPARE[Compare model against baselines]
+    METRICS --> COMPARE
+    INTERVAL --> COMPARE
+    PINBALL --> COMPARE
+    COMPARE --> BETTER{Model meets target and improves baseline?}
+    BETTER -->|Yes| REPORT[Record evaluation report and model version]
+    BETTER -->|No| LEARN[Document miss, likely cause, and learning]
+    LEARN --> SIMPLE[Keep baseline or revise model/features]
+    SIMPLE --> TRAIN
+    WARNING --> CAUTION[Do not show falsely confident prediction]

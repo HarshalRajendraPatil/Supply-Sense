@@ -1,0 +1,229 @@
+services:
+  postgres:
+    image: pgvector/pgvector:pg16
+    container_name: supplysense-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-supplysense}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-supplysense_dev_password}
+      POSTGRES_DB: ${POSTGRES_DB:-supplysense}
+    ports:
+      - '${POSTGRES_PORT:-5432}:5432'
+    volumes:
+      - supplysense_postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test:
+        ['CMD-SHELL', 'pg_isready -U ${POSTGRES_USER:-supplysense} -d ${POSTGRES_DB:-supplysense}']
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+    networks:
+      - supplysense-net
+
+  redis:
+    image: redis:7-alpine
+    container_name: supplysense-redis
+    restart: unless-stopped
+    command:
+      - redis-server
+      - --appendonly
+      - 'yes'
+      - --maxmemory-policy
+      - noeviction
+    ports:
+      - '${REDIS_PORT:-6379}:6379'
+    volumes:
+      - supplysense_redis_data:/data
+    healthcheck:
+      test: ['CMD', 'redis-cli', 'ping']
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 5s
+    networks:
+      - supplysense-net
+
+  s3-perm-init:
+    image: alpine:3.21
+    container_name: supplysense-s3-perm-init
+    user: '0:0'
+    volumes:
+      - supplysense_s3_data:/data
+    command: ['sh', '-c', 'chown -R 10001:10001 /data']
+    restart: 'no'
+    networks:
+      - supplysense-net
+
+  s3:
+    image: rustfs/rustfs:latest
+    container_name: supplysense-s3
+    restart: unless-stopped
+    depends_on:
+      s3-perm-init:
+        condition: service_completed_successfully
+    environment:
+      RUSTFS_VOLUMES: /data
+      RUSTFS_ADDRESS: 0.0.0.0:9000
+      RUSTFS_CONSOLE_ADDRESS: 0.0.0.0:9001
+      RUSTFS_CONSOLE_ENABLE: 'true'
+      RUSTFS_ACCESS_KEY: ${S3_ACCESS_KEY:-supplysense}
+      RUSTFS_SECRET_KEY: ${S3_SECRET_KEY:-supplysense_s3_secret}
+    ports:
+      - '${S3_API_PORT:-9000}:9000'
+      - '${S3_CONSOLE_PORT:-9001}:9001'
+    volumes:
+      - supplysense_s3_data:/data
+    healthcheck:
+      test: ['CMD', 'curl', '-fsS', 'http://127.0.0.1:9000/health/ready']
+      interval: 5s
+      timeout: 5s
+      retries: 12
+      start_period: 10s
+    networks:
+      - supplysense-net
+
+  s3-init:
+    image: amazon/aws-cli:latest
+    container_name: supplysense-s3-init
+    depends_on:
+      s3:
+        condition: service_healthy
+    environment:
+      AWS_ACCESS_KEY_ID: ${S3_ACCESS_KEY:-supplysense}
+      AWS_SECRET_ACCESS_KEY: ${S3_SECRET_KEY:-supplysense_s3_secret}
+      AWS_DEFAULT_REGION: ${S3_REGION:-us-east-1}
+      S3_BUCKET_DOCUMENTS: ${S3_BUCKET_DOCUMENTS:-supplysense-documents}
+    entrypoint:
+      - /bin/sh
+      - -c
+      - |
+        set -eu
+        ENDPOINT="http://s3:9000"
+        if ! aws --endpoint-url "$$ENDPOINT" s3api head-bucket --bucket "$${S3_BUCKET_DOCUMENTS}" >/dev/null 2>&1; then
+          aws --endpoint-url "$$ENDPOINT" s3api create-bucket --bucket "$${S3_BUCKET_DOCUMENTS}"
+        fi
+        aws --endpoint-url "$$ENDPOINT" s3api put-public-access-block \
+          --bucket "$${S3_BUCKET_DOCUMENTS}" \
+          --public-access-block-configuration \
+          "BlockPublicAcls=true,IgnorePublicAcls=true,BlockPublicPolicy=true,RestrictPublicBuckets=true" >/dev/null 2>&1 || true
+        echo "Initialized private bucket: $${S3_BUCKET_DOCUMENTS}"
+    restart: 'no'
+    networks:
+      - supplysense-net
+
+  ai-services:
+    profiles: ['app']
+    build:
+      context: .
+      dockerfile: infrastructure/docker/ai-services.Dockerfile
+    container_name: supplysense-ai-services
+    restart: unless-stopped
+    environment:
+      AI_SERVICE_HOST: 0.0.0.0
+      AI_SERVICE_PORT: 8000
+      AI_SERVICE_TOKEN: ${AI_SERVICE_TOKEN:-dev-internal-service-token-change-me}
+      AI_SERVICE_ENV: ${AI_SERVICE_ENV:-development}
+      LLM_PROVIDER: ${LLM_PROVIDER:-mock}
+      LLM_API_KEY: ${LLM_API_KEY:-}
+      LLM_MODEL: ${LLM_MODEL:-}
+    ports:
+      - '127.0.0.1:${AI_SERVICE_PORT:-8000}:8000'
+    healthcheck:
+      test:
+        [
+          'CMD',
+          'python',
+          '-c',
+          "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3)",
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 10s
+    networks:
+      - supplysense-net
+
+  api:
+    profiles: ['app']
+    build:
+      context: .
+      dockerfile: infrastructure/docker/api.Dockerfile
+    container_name: supplysense-api
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      s3-init:
+        condition: service_completed_successfully
+      ai-services:
+        condition: service_healthy
+    environment:
+      NODE_ENV: ${NODE_ENV:-development}
+      API_PORT: 3000
+      API_HOST: 0.0.0.0
+      DATABASE_URL: postgresql://${POSTGRES_USER:-supplysense}:${POSTGRES_PASSWORD:-supplysense_dev_password}@postgres:5432/${POSTGRES_DB:-supplysense}?schema=public
+      REDIS_HOST: redis
+      REDIS_PORT: 6379
+      REDIS_URL: redis://redis:6379
+      S3_ENDPOINT: http://s3:9000
+      S3_BUCKET_DOCUMENTS: ${S3_BUCKET_DOCUMENTS:-supplysense-documents}
+      S3_REGION: ${S3_REGION:-us-east-1}
+      S3_ACCESS_KEY: ${S3_ACCESS_KEY:-supplysense}
+      S3_SECRET_KEY: ${S3_SECRET_KEY:-supplysense_s3_secret}
+      S3_FORCE_PATH_STYLE: 'true'
+      CORS_ORIGIN: ${CORS_ORIGIN:-http://localhost:5173}
+      AI_SERVICE_URL: http://ai-services:8000
+      AI_SERVICE_TOKEN: ${AI_SERVICE_TOKEN:-dev-internal-service-token-change-me}
+      AI_SERVICE_TIMEOUT_MS: ${AI_SERVICE_TIMEOUT_MS:-5000}
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+    ports:
+      - '${API_PORT:-3000}:3000'
+    healthcheck:
+      test:
+        [
+          'CMD',
+          'node',
+          '-e',
+          "fetch('http://127.0.0.1:3000/api/v1/health').then((r)=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))",
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 15s
+    networks:
+      - supplysense-net
+
+  web:
+    profiles: ['app']
+    build:
+      context: .
+      dockerfile: infrastructure/docker/web.Dockerfile
+      args:
+        VITE_API_BASE_URL: ${VITE_API_BASE_URL:-http://localhost:3000/api/v1}
+    container_name: supplysense-web
+    restart: unless-stopped
+    depends_on:
+      api:
+        condition: service_healthy
+    ports:
+      - '${WEB_PORT:-5173}:80'
+    healthcheck:
+      test: ['CMD-SHELL', 'wget -q --spider http://127.0.0.1:80/ || exit 1']
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 5s
+    networks:
+      - supplysense-net
+
+volumes:
+  supplysense_postgres_data:
+  supplysense_redis_data:
+  supplysense_s3_data:
+
+networks:
+  supplysense-net:
+    driver: bridge

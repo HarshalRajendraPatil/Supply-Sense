@@ -1,0 +1,24 @@
+flowchart TD
+    REQUEST[Business request or state change] --> TX[Begin PostgreSQL transaction]
+    TX --> WRITE[Write business record or workflow state]
+    TX --> JOB[Create processing_jobs record with idempotency key]
+    TX --> EVENT[Create outbox_events row with identifiers only]
+    WRITE --> COMMIT[Commit transaction]
+    JOB --> COMMIT
+    EVENT --> COMMIT
+    COMMIT --> DISPATCH[Outbox dispatcher reads unpublished events]
+    DISPATCH --> PUBLISH[Publish event to BullMQ]
+    PUBLISH --> MARK[Mark outbox event published]
+    PUBLISH --> WORKER[Node.js processor consumes job]
+    WORKER --> CHECK[Check idempotency key and stage status]
+    CHECK --> DONE{Already applied successfully?}
+    DONE -->|Yes| NOOP[Return safely without repeating side effects]
+    DONE -->|No| PROCESS[Run stage and persist result transactionally]
+    PROCESS --> RESULT{Successful?}
+    RESULT -->|Yes| COMPLETE[Mark stage and job complete]
+    RESULT -->|Transient failure| RETRY[Bounded exponential backoff with jitter]
+    RESULT -->|Permanent validation failure| FAIL[Mark failed with safe error code]
+    RETRY --> WORKER
+    FAIL --> DLQ[Failed-job or dead-letter review]
+    NOOP --> COMPLETE
+    NOTE[Redis and BullMQ execute jobs; PostgreSQL remains source of truth] -.-> COMMIT

@@ -1,0 +1,32 @@
+flowchart TD
+    APP[SupplySense application and async processing] --> PERFORMANCE[Performance requirements]
+    APP --> SCALE[Scalability requirements]
+    APP --> RELIABILITY[Reliability requirements]
+    APP --> MAINTAIN[Maintainability requirements]
+    APP --> OBS[Observability requirements]
+
+    PERFORMANCE --> APIREAD[Normal API reads: p95 generally under 500 ms at defined MVP test load]
+    PERFORMANCE --> DASH[Dashboard summaries: generally under 2 seconds for ordinary sample organization]
+    PERFORMANCE --> UPLOAD[Uploads return application job ID without waiting for AI processing]
+    PERFORMANCE --> ASYNC[AI tasks execute asynchronously; cache predictions where appropriate]
+
+    SCALE --> ORGS[Support increasing organizations, products, and transaction volume]
+    SCALE --> REPLICAS[Scale API, Node workers, and Python services independently]
+    SCALE --> PARALLEL[Support parallel document processing and multiple worker instances]
+    SCALE --> LOADTEST[Validate capacity with representative k6 or Locust load tests]
+
+    RELIABILITY --> JOBS[Record failed jobs and bounded retries for recoverable tasks]
+    RELIABILITY --> IDEMPOTENT[Idempotent workers prevent duplicate business effects]
+    RELIABILITY --> TX[Use database transactions for important business operations]
+    RELIABILITY --> HISTORY[Preserve prediction history and document backup and restore]
+
+    MAINTAIN --> DOMAIN[Modular NestJS domain modules]
+    MAINTAIN --> LAYERS[Separate controllers, DTOs, services, repositories, Prisma, producers, and processors]
+    MAINTAIN --> TYPES[Strict TypeScript, Python type hints, and Pydantic contracts]
+    MAINTAIN --> ERRORS[Centralized errors, validated config, and tests]
+
+    OBS --> LOGS[Structured JSON logs and request correlation IDs]
+    OBS --> WORKER[Worker execution logs and processing failure metrics]
+    OBS --> LATENCY[API latency and model execution metrics]
+    OBS --> MODEL[Prediction performance reports]
+    OBS --> TOOLS[OpenTelemetry, Prometheus, and Grafana as supporting tools]

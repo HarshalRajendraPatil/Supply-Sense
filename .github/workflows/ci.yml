@@ -1,0 +1,62 @@
+name: CI
+
+on:
+  pull_request:
+    branches: ["main"]
+  push:
+    branches: ["main"]
+
+jobs:
+  quality-gates:
+    name: Format, Lint, Typecheck, Contracts & Tests
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "pnpm"
+
+      - name: Setup uv and Python 3.12
+        uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.12"
+          enable-cache: true
+
+      - name: Install JavaScript dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Install Python dependencies
+        working-directory: ai-services
+        run: uv sync --frozen
+
+      - name: Check formatting (Prettier & Ruff)
+        run: pnpm format:check
+
+      - name: Run linters (ESLint & Ruff)
+        run: pnpm lint
+
+      - name: Check AI OpenAPI-to-TypeScript contract drift
+        run: pnpm contracts:check
+
+      - name: Build packages and applications
+        run: pnpm build
+
+      - name: TypeScript strict typecheck
+        run: pnpm typecheck
+
+      - name: Run unit and service tests
+        run: pnpm test
+
+      - name: Run API end-to-end smoke tests
+        run: pnpm --filter @supplysense/api test:e2e
+
+      - name: Validate Docker Compose configuration
+        run: docker compose config --quiet

@@ -1,0 +1,28 @@
+flowchart TB
+    START[SMB procurement operations] --> PROBLEMS[Fragmented procurement data and manual work]
+    PROBLEMS --> P1[Poor inventory forecasting]
+    PROBLEMS --> P2[Supplier price uncertainty]
+    PROBLEMS --> P3[Supplier delivery uncertainty]
+    PROBLEMS --> P4[Unstructured documents]
+    PROBLEMS --> P5[Disconnected decision making]
+    P1 --> CAP1[Demand forecasting and inventory alerts]
+    P2 --> CAP2[Price normalization and anomaly detection]
+    P3 --> CAP3[Supplier performance and late delivery risk]
+    P4 --> CAP4[OCR, NLP extraction, and product matching]
+    P5 --> CAP5[Procurement optimization and explainable recommendations]
+    CAP1 --> PLATFORM[SupplySense procurement intelligence platform]
+    CAP2 --> PLATFORM
+    CAP3 --> PLATFORM
+    CAP4 --> PLATFORM
+    CAP5 --> PLATFORM
+    PLATFORM --> Q1[What will we need and when?]
+    PLATFORM --> Q2[What may run out of stock?]
+    PLATFORM --> Q3[Which supplier balances price and reliability?]
+    PLATFORM --> Q4[Which prices or patterns need review?]
+    PLATFORM --> Q5[What should we buy, from whom, and when?]
+    Q1 --> VALUE[Evidence-based purchasing decisions]
+    Q2 --> VALUE
+    Q3 --> VALUE
+    Q4 --> VALUE
+    Q5 --> VALUE
+    VALUE --> PRINCIPLES[Explainable AI, secure tenant isolation, reliable processing, and human approval]

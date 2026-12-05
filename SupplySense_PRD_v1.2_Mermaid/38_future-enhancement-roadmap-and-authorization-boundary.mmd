@@ -1,0 +1,18 @@
+flowchart TB
+    MVP[Stable SupplySense MVP] --> V2[Version 2.0 enhancements]
+    MVP --> V3[Version 3.0 enhancements]
+    V2 --> F1[Advanced forecasting: per-warehouse, intermittent, promotion-aware, multi-product relationships]
+    V2 --> F2[Advanced model drift detection and automated model selection]
+    V2 --> S1[Supplier quality, concentration, dependency, geographic disruption, rankings]
+    V3 --> I1[ERP, accounting, supplier APIs, email invoice ingestion, ecommerce data]
+    V3 --> I2[Barcode and warehouse scanning]
+    V3 --> P1[Quotation comparison and purchase order draft generation]
+    V3 --> P2[Automated email preparation, multi-stage approvals, budget-aware workflows]
+    F1 --> GOVERN[Human authorization and governance remain in force]
+    F2 --> GOVERN
+    S1 --> GOVERN
+    I1 --> GOVERN
+    I2 --> GOVERN
+    P1 --> GOVERN
+    P2 --> GOVERN
+    GOVERN --> FINAL[No purchase placement or financial commitment without explicit authorization]

@@ -1,0 +1,65 @@
+flowchart TB
+    subgraph FRONTEND[Presentation]
+        REACT[React.js and TypeScript]
+        TAILWIND[Tailwind CSS]
+    end
+    subgraph CORE[Main application backend]
+        NEST[NestJS on Node.js and TypeScript]
+        DTO[DTO validation with class-validator or Zod]
+        PRISMA[Prisma ORM and migrations]
+        REST[Versioned REST API and OpenAPI]
+    end
+    subgraph DATA[Data and storage]
+        POSTGRES[(PostgreSQL)]
+        PGVECTOR[(pgvector extension)]
+        REDIS[(Redis)]
+        S3[(Private AWS S3)]
+    end
+    subgraph JOBS[Async execution]
+        BULL[BullMQ with NestJS integration]
+        NODEWORKERS[Node.js worker processes]
+        FLOWS[FlowProducer and workflow state]
+    end
+    subgraph AISERVICES[Private AI runtime]
+        FASTAPI[Python FastAPI internal services]
+        ML[OCR, NLP, embeddings, forecasting, anomaly, supplier risk]
+        ORTOOLS[Google OR-Tools]
+        LLM[LLM and RAG when enabled]
+    end
+    subgraph OPS[Operations]
+        DOCKER[Docker]
+        GHA[GitHub Actions]
+        MLFLOW[MLflow model tracking]
+        PROM[Prometheus and Grafana]
+        OTEL[OpenTelemetry tracing]
+        LOGS[Structured JSON logs]
+    end
+    REACT --> REST
+    TAILWIND --> REACT
+    REST --> NEST
+    NEST --> DTO
+    DTO --> PRISMA
+    PRISMA --> POSTGRES
+    NEST --> PGVECTOR
+    NEST --> S3
+    NEST --> BULL
+    REDIS <--> BULL
+    BULL --> NODEWORKERS
+    NODEWORKERS --> FLOWS
+    NODEWORKERS -->|Internal authenticated HTTP| FASTAPI
+    FASTAPI --> ML
+    FASTAPI --> ORTOOLS
+    FASTAPI --> LLM
+    ML -->|Validated structured response| NODEWORKERS
+    ORTOOLS -->|Validated feasible result| NODEWORKERS
+    LLM -->|Structured and grounded output| NODEWORKERS
+    NODEWORKERS --> POSTGRES
+    DOCKER -. packages .-> NEST
+    DOCKER -. packages .-> NODEWORKERS
+    DOCKER -. packages .-> FASTAPI
+    GHA -. tests and deployment .-> NEST
+    MLFLOW -. tracks .-> ML
+    PROM -. metrics .-> NEST
+    PROM -. metrics .-> NODEWORKERS
+    OTEL -. traces .-> NEST
+    LOGS -. logs .-> NODEWORKERS

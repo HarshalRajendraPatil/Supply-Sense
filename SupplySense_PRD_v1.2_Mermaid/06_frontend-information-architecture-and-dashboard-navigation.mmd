@@ -1,0 +1,28 @@
+flowchart TB
+    USER[Authenticated user] --> APP[React and TypeScript application]
+    APP --> SIDEBAR[Main navigation]
+    SIDEBAR --> OVERVIEW[Overview]
+    SIDEBAR --> INVENTORY[Inventory]
+    SIDEBAR --> FORECAST[Forecasting]
+    SIDEBAR --> SUPPLIERS[Suppliers]
+    SIDEBAR --> PRICE[Price Intelligence]
+    SIDEBAR --> PROCUREMENT[Procurement Recommendations]
+    SIDEBAR --> DOCUMENTS[Documents]
+    SIDEBAR --> ASSISTANT[AI Assistant, Could tier]
+    SIDEBAR --> SETTINGS[Settings]
+
+    OVERVIEW --> CARDS[Summary cards: products, suppliers, inventory value]
+    OVERVIEW --> ALERTCARDS[Low stock, pending recommendations, active anomalies]
+    OVERVIEW --> CHARTS[Demand, inventory, supplier performance, spend charts]
+    OVERVIEW --> ACTIVITY[Recent uploads, stock changes, supplier updates, approvals]
+
+    INVENTORY --> INVDETAIL[SKU, warehouse, on-hand, reserved, incoming, position, reorder point]
+    FORECAST --> FCDETAIL[Historical demand, P10/P50/P90, model version, metrics, last update]
+    SUPPLIERS --> SUPDETAIL[Supplier profile, products, delivery metrics, price history, risk]
+    PRICE --> PRICEDETAIL[Observed price, normalized reference, anomaly score, review status]
+    PROCUREMENT --> PROCDETAIL[Quantity, supplier, cost, dates, coverage, risk, rationale]
+    DOCUMENTS --> DOCDETAIL[File, type, upload date, processing state, extraction review]
+    ASSISTANT --> CHATDETAIL[Conversation, evidence links, structured comparisons]
+    SETTINGS --> SETDETAIL[Users, roles, organization, notification preferences]
+
+    APP --> API[NestJS authorized REST API]

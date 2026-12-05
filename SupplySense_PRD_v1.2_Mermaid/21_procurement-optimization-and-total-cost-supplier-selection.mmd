@@ -1,0 +1,15 @@
+flowchart TD
+    INPUTS[Forecasts, P10/P50/P90 uncertainty, inventory position, safety stock] --> ENGINE[Optimization input set]
+    SUPPLIERS[Supplier-product availability, price, lead time, MOQ, delivery risk, capacity] --> ENGINE
+    BUSINESS[Budget, warehouse capacity, preferred suppliers, product restrictions] --> ENGINE
+    ENGINE --> OBJECTIVE[Minimize purchase cost + delivery cost + holding cost + configurable risk penalty]
+    OBJECTIVE --> CONSTRAINTS[Enforce inventory coverage and permitted supplier-product links]
+    CONSTRAINTS --> MOQ[Enforce supplier MOQ and pack-size multiples]
+    MOQ --> CAPACITY[Enforce supplier maximum capacity and warehouse capacity]
+    CAPACITY --> BUDGET[Enforce budget restrictions]
+    BUDGET --> SOLVE[Run Google OR-Tools or suitable solver]
+    SOLVE --> FEASIBLE{Solution feasible with zero hard-constraint violations?}
+    FEASIBLE -->|No| NOFEAS[Return infeasible result with violated constraints]
+    FEASIBLE -->|Yes| COMPARE[Compare total cost and delivery reliability across suppliers]
+    COMPARE --> CHOICE[Select best feasible supplier allocation, not simply lowest unit price]
+    CHOICE --> OUTPUT[Return quantity, supplier, cost, dates, coverage, risk, constraints, and explanation inputs]

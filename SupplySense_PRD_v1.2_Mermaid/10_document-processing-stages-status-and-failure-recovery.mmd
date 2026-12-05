@@ -1,0 +1,31 @@
+flowchart TD
+    JOB[Node.js worker receives document job] --> LOAD[Load document and durable workflow state]
+    LOAD --> FILE{Digital text PDF?}
+    FILE -->|Yes| TEXT[Extract embedded text with PDF parser]
+    FILE -->|No or unreadable| OCR[Call Python OCR and layout service]
+    TEXT --> OCRDONE[Persist OCR stage output]
+    OCR --> OCRDONE
+    OCRDONE --> NLP[Call Python NLP or structured LLM extraction]
+    NLP --> SCHEMA[Validate response schema and business rules]
+    SCHEMA --> FIELDS{Required fields valid?}
+    FIELDS -->|No| LOW[Flag missing, low-confidence, or contradictory fields]
+    FIELDS -->|Yes| MATCH[Schedule product matching]
+    LOW --> MATCH
+    MATCH --> PENDING[Save extracted records as pending review]
+    PENDING --> USER[User reviews and corrects fields]
+    USER --> APPROVED{User approves extracted records?}
+    APPROVED -->|No| REJECT[Mark rejected or keep pending correction]
+    APPROVED -->|Yes| COMMIT[Write approved business records in Prisma transaction]
+    COMMIT --> REFRESH[Schedule affected inventory, supplier, pricing, and forecast workflows]
+    REFRESH --> DONE[Mark document completed]
+
+    NLP -->|Transient failure| RETRY[Bounded retry with backoff]
+    OCR -->|Failure| OERR[Persist OCR stage failure]
+    SCHEMA -->|Non-retryable invalid output| MANUAL[Await manual review or correction]
+    RETRY --> NLP
+    OERR --> KEEP[Preserve successful stages and source file]
+    KEEP --> OPERATOR[Authorized retry of failed stage]
+    OPERATOR --> OCR
+    MATCH -->|Failure| MERR[Preserve extraction and record match failure]
+    MERR --> OPERATOR
+    COMMIT -->|Transaction failure| ROLLBACK[Rollback business writes; keep workflow failure record]

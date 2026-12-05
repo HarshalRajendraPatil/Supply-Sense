@@ -1,0 +1,23 @@
+flowchart TD
+    API[NestJS application creates workflow] --> QUEUE[Publish identifiers to BullMQ]
+    QUEUE --> NODE[Node.js BullMQ processor]
+    NODE --> PREP[Load authorized input references and cutoff timestamp]
+    PREP --> CLIENT[Generated TypeScript AI client]
+    CLIENT --> AUTH[Internal service authentication]
+    AUTH --> HTTP[Versioned private HTTP request]
+    HTTP --> FAST[Python FastAPI endpoint]
+    FAST --> PYVALID[Pydantic request validation]
+    PYVALID --> INPUT{Request valid?}
+    INPUT -->|No| BAD[Return typed validation error]
+    INPUT -->|Yes| DATA[Read required data via scoped read-only DB role or small request payload]
+    DATA --> MODEL[Run Python model or optimization]
+    MODEL --> OUTVALID[Pydantic response validation]
+    OUTVALID --> RESPONSE[Return structured result and model metadata]
+    RESPONSE --> NODEVALID[Node processor validates response contract]
+    NODEVALID --> STORE[Persist business and prediction outputs through NestJS data layer]
+    STORE --> NEXT[Schedule next workflow stage]
+    BAD --> ERROR[Record safe error and diagnostic reference]
+    ERROR --> POLICY{Retryable and idempotent?}
+    POLICY -->|Yes| RETRY[Bounded retry or circuit-breaker recovery]
+    POLICY -->|No| FAIL[Mark stage failed for review]
+    RETRY --> NODE

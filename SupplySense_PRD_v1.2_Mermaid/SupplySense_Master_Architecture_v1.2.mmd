@@ -1,0 +1,138 @@
+flowchart TB
+    subgraph PEOPLE[People and business roles]
+        OWNER[Business owner or admin]
+        BUYER[Procurement manager]
+        STOCK[Inventory manager]
+        ANALYST[Data or operations analyst]
+        VIEWER[Read-only viewer]
+    end
+
+    subgraph UI[Presentation layer]
+        WEB[React and TypeScript web application]
+        DASH[Dashboard and analytics]
+        PAGES[Inventory, suppliers, documents, forecasts, anomalies]
+        REVIEW[Recommendation and extraction review screens]
+    end
+
+    subgraph APP[NestJS modular monolith]
+        API[Versioned REST API under api v1]
+        AUTH[Authentication, RBAC, tenant authorization]
+        DOMAIN[Products, suppliers, inventory, documents, procurement]
+        VALIDATE[DTO validation and business rules]
+        PRODUCER[BullMQ queue producers and workflow coordinator]
+        JOBAPI[Application job status and retry APIs]
+        AUDIT[Audit and approval services]
+    end
+
+    subgraph DATA[Authoritative data and storage]
+        PG[(PostgreSQL source of truth)]
+        VECTOR[(pgvector similarity search)]
+        REDIS[(Redis for BullMQ and optional cache)]
+        S3[(Private S3-compatible object storage)]
+        OUTBOX[(Transactional outbox events)]
+    end
+
+    subgraph WORKERS[Node.js BullMQ processors]
+        DOCW[Document processing worker]
+        MATCHW[Product matching worker]
+        ANALYTICSW[Forecast, anomaly, and supplier-risk workers]
+        OPTW[Procurement optimization worker]
+        SIMW[Simulation and model-monitoring workers]
+        NOTIFYW[Notification worker]
+        REPORTW[LLM report-generation worker]
+    end
+
+    subgraph PYTHON[Private Python AI services]
+        OCR[OCR and document layout]
+        NLP[NLP and structured extraction]
+        EMBED[Embeddings and product matching]
+        FORECAST[Global demand forecasting model]
+        ANOM[Price anomaly detection]
+        RISK[Supplier delivery-risk model]
+        OPT[OR-Tools optimization]
+        SIM[Policy simulation engine]
+        LLM[LLM and RAG service when enabled]
+    end
+
+    subgraph DECISION[Validated results and human control]
+        RESULTS[Validated predictions and recommendation drafts]
+        EXPLAIN[Evidence-backed explanations]
+        ALERTS[In-app and email notifications]
+        HUMAN[Authorized human review]
+        APPROVE{Approve recommendation?}
+        HISTORY[Approval, revision, and audit history]
+    end
+
+    OWNER --> WEB
+    BUYER --> WEB
+    STOCK --> WEB
+    ANALYST --> WEB
+    VIEWER --> WEB
+    WEB --> API
+    API --> AUTH
+    AUTH --> VALIDATE
+    VALIDATE --> DOMAIN
+    DOMAIN <--> PG
+    DOMAIN <--> VECTOR
+    API -->|Creates short-lived presigned upload URL| S3
+    WEB -->|Uploads directly using presigned URL| S3
+    API --> PRODUCER
+    PRODUCER --> PG
+    PRODUCER --> OUTBOX
+    OUTBOX --> DISPATCH[Transactional outbox dispatcher]
+    DISPATCH --> REDIS
+    REDIS --> DOCW
+    REDIS --> MATCHW
+    REDIS --> ANALYTICSW
+    REDIS --> OPTW
+    REDIS --> SIMW
+    REDIS --> NOTIFYW
+    REDIS --> REPORTW
+    DOCW --> OCR
+    DOCW --> NLP
+    MATCHW --> EMBED
+    ANALYTICSW --> FORECAST
+    ANALYTICSW --> ANOM
+    ANALYTICSW --> RISK
+    OPTW --> OPT
+    SIMW --> SIM
+    REPORTW --> LLM
+    LLM --> REPORTW
+    OCR --> DOCW
+    NLP --> DOCW
+    EMBED --> MATCHW
+    FORECAST --> ANALYTICSW
+    ANOM --> ANALYTICSW
+    RISK --> ANALYTICSW
+    OPT --> OPTW
+    SIM --> SIMW
+    DOCW --> PG
+    MATCHW --> PG
+    ANALYTICSW --> PG
+    OPTW --> PG
+    SIMW --> PG
+    NOTIFYW --> PG
+    REPORTW --> PG
+    PG --> READACCESS[Scoped read-only model-data access]
+    READACCESS --> OCR
+    READACCESS --> NLP
+    READACCESS --> EMBED
+    READACCESS --> FORECAST
+    READACCESS --> ANOM
+    READACCESS --> RISK
+    PG --> RESULTS
+    RESULTS --> EXPLAIN
+    RESULTS --> ALERTS
+    EXPLAIN --> HUMAN
+    ALERTS --> WEB
+    HUMAN --> API
+    API --> APPROVE
+    APPROVE -->|Yes| HISTORY
+    APPROVE -->|No or modify| HISTORY
+    HISTORY --> PG
+    HISTORY --> BOUNDARY[No automatic supplier order placement]
+    RESULTS --> DASH
+    RESULTS --> PAGES
+    RESULTS --> REVIEW
+    JOBAPI --> WEB
+    API --> JOBAPI

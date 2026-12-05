@@ -1,0 +1,47 @@
+# Environment variables (never commit real secrets)
+.env
+.env.*
+!.env.example
+
+# Node / pnpm
+node_modules/
+.pnpm-store/
+dist/
+build/
+coverage/
+*.tsbuildinfo
+
+# Python / uv
+.venv/
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+*.egg-info/
+
+# Local data, volumes, and private documents
+*.sqlite
+*.db
+.docker-data/
+minio-data/
+postgres-data/
+redis-data/
+datasets/private/
+datasets/synthetic/*.csv
+datasets/synthetic/*.parquet
+datasets/sample_documents/raw/
+
+# Logs & OS artifacts
+logs/
+*.log
+.DS_Store
+Thumbs.db
+
+# IDE
+.vscode/*
+!.vscode/extensions.json
+.idea/
+*.swp
+*.swo

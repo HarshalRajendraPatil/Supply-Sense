@@ -1,0 +1,24 @@
+flowchart TD
+    START([User opens SupplySense]) --> CHOICE{Has an account?}
+    CHOICE -->|No| REGISTER[Register name, email, password, organization]
+    REGISTER --> EMAIL[Validate email uniqueness]
+    EMAIL --> PASS[Validate password policy and hash securely]
+    PASS --> ORG[Create organization and initial membership]
+    CHOICE -->|Yes| LOGIN[Submit login credentials]
+    ORG --> ISSUE[Issue access and refresh tokens]
+    LOGIN --> AUTHCHECK{Credentials valid?}
+    AUTHCHECK -->|No| ERROR[Return safe authentication error]
+    AUTHCHECK -->|Yes| ISSUE
+    ISSUE --> SESSION[Authenticated session]
+    SESSION --> MEMBERSHIP[Resolve organization membership on server]
+    MEMBERSHIP --> ROLE[Load configured role and permissions]
+    ROLE --> REQUEST[Request API resource]
+    REQUEST --> GUARD[NestJS guard checks identity, role, and tenant scope]
+    GUARD --> ALLOW{Authorized for this organization and action?}
+    ALLOW -->|No| DENY[Return 403 or safe not-found response]
+    ALLOW -->|Yes| SERVICE[Execute authorized service operation]
+    SERVICE --> AUDIT[Record important changes in audit log]
+    AUDIT --> RESULT[Return permitted data]
+    SESSION --> REFRESH[Refresh token when required]
+    REFRESH --> ISSUE
+    SESSION --> LOGOUT[Logout and invalidate refresh session]

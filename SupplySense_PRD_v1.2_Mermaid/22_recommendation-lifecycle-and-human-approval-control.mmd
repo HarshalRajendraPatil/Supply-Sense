@@ -1,0 +1,21 @@
+flowchart TD
+    OPT[Optimization engine returns feasible result] --> VALIDATE[Validate inputs, cost, dates, constraints, and organization]
+    VALIDATE --> VALID{Recommendation passes validation?}
+    VALID -->|No| INVALID[Mark invalid or needs data correction]
+    VALID -->|Yes| DRAFT[Persist recommendation as draft]
+    DRAFT --> EXPLAIN[Attach supporting forecast, price, risk, and inventory evidence]
+    EXPLAIN --> REVIEW[Show recommendation to authorized user]
+    REVIEW --> ACTION{User action}
+    ACTION -->|Approve| PERM1[Check approval permission and current state]
+    ACTION -->|Reject| PERM2[Check rejection permission]
+    ACTION -->|Modify quantity or supplier| MODIFY[Validate edits against all hard constraints]
+    ACTION -->|Defer| DEFER[Mark deferred with comment]
+    PERM1 --> APPROVED[Record approval decision]
+    PERM2 --> REJECTED[Record rejection decision]
+    MODIFY --> EDITAUDIT[Record revision with user, timestamp, and before/after state]
+    EDITAUDIT --> REVIEW
+    DEFER --> AUDIT[Write user, timestamp, decision, comments, and before/after state]
+    APPROVED --> AUDIT
+    REJECTED --> AUDIT
+    AUDIT --> STATUS[Update recommendation state and dashboard]
+    STATUS --> BOUNDARY[Approval does not trigger automatic supplier order placement]

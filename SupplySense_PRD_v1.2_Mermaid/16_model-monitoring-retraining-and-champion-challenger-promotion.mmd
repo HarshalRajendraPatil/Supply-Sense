@@ -1,0 +1,19 @@
+flowchart TD
+    PRED[Stored forecasts and model predictions] --> ACTUAL[New actual demand or reviewer outcomes arrive]
+    ACTUAL --> MONITOR[Scheduled BullMQ model-monitoring job]
+    MONITOR --> PYTHON[Node worker calls private Python evaluation service]
+    PYTHON --> SNAPSHOT[Compute and store model_performance_snapshots]
+    SNAPSHOT --> CHECK[Compare metrics with configured thresholds and baseline]
+    CHECK --> TRIGGER{Retraining schedule due or error exceeds threshold?}
+    TRIGGER -->|No| CONTINUE[Keep current champion and continue monitoring]
+    TRIGGER -->|Yes| RETRAIN[Submit training job to Python service]
+    RETRAIN --> BACKTEST[Run time-based backtesting and evaluation]
+    BACKTEST --> CANDIDATE[Register challenger model version]
+    CANDIDATE --> PROMOTE{Challenger outperforms champion and meets quality gates?}
+    PROMOTE -->|Yes| CHAMPION[Promote challenger to champion]
+    PROMOTE -->|No| KEEP[Retain existing champion]
+    CHAMPION --> HISTORY[Preserve all prior versions and evaluation snapshots]
+    KEEP --> HISTORY
+    HISTORY --> EXPLAIN[Keep historic recommendations explainable]
+    HISTORY --> ROLLBACK[Allow rollback if later performance degrades]
+    CONTINUE --> MONITOR

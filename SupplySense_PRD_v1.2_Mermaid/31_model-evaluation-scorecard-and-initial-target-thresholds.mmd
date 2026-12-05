@@ -1,0 +1,27 @@
+flowchart TD
+    MODELS[Model evaluation suite] --> OCR[OCR and extraction]
+    MODELS --> MATCH[Product matching]
+    MODELS --> FC[Demand forecasting]
+    MODELS --> ANOM[Price anomaly detection]
+    MODELS --> RISK[Supplier risk]
+    MODELS --> OPT[Optimization]
+    MODELS --> LLM[LLM explanations]
+
+    OCR --> OCRTARGET[Critical field accuracy: 95 percent clean, 85 percent noisy scans]
+    MATCH --> MATCHTARGET[False-match rate at most 1 percent; F1 at least 0.90]
+    FC --> FCTARGET[WAPE at least 10 percent lower than seasonal-naive; 80 percent interval coverage between 70 and 90 percent]
+    ANOM --> ANOMTARGET[Recall at least 0.80 and precision at least 0.60]
+    RISK --> RISKTARGET[PR-AUC above base-rate and historical-late-rate baselines; report calibration error]
+    OPT --> OPTTARGET[Zero hard-constraint violations; simulated total cost no higher than baseline at equal or lower stockout rate]
+    LLM --> LLMTARGET[Zero numeric claims absent from structured recommendation data on fixed evaluation set]
+
+    OCRTARGET --> REPORT[Record metric, dataset, model version, and evaluation report]
+    MATCHTARGET --> REPORT
+    FCTARGET --> REPORT
+    ANOMTARGET --> REPORT
+    RISKTARGET --> REPORT
+    OPTTARGET --> REPORT
+    LLMTARGET --> REPORT
+    REPORT --> PASS{Target met?}
+    PASS -->|Yes| APPROVE[Eligible for quality gate]
+    PASS -->|No| LEARN[Document result, likely reason, and learning; revise or retain baseline]

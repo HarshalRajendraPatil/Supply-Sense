@@ -1,0 +1,51 @@
+flowchart TB
+    ORG[organizations] --> MEMBERS[organization_members]
+    USERS[users] --> MEMBERS
+    ORG --> PRODUCTS[products]
+    ORG --> SUPPLIERS[suppliers]
+    ORG --> WAREHOUSES[warehouses]
+    ORG --> DOCUMENTS[documents]
+    ORG --> JOBS[processing_jobs]
+    ORG --> RUNS[workflow_runs]
+    ORG --> OUTBOX[outbox_events]
+    ORG --> SIMRUNS[simulation_runs]
+
+    PRODUCTS --> SP[supplier_products]
+    SUPPLIERS --> SP
+    PRODUCTS --> MATCHCAND[product_match_candidates]
+    PRODUCTS --> BAL[inventory_balances]
+    WAREHOUSES --> BAL
+    PRODUCTS --> MOV[inventory_movements]
+    WAREHOUSES --> MOV
+    PRODUCTS --> SALES[sales_history]
+    WAREHOUSES --> SALES
+
+    SUPPLIERS --> PO[purchase_orders]
+    WAREHOUSES --> PO
+    PO --> POI[purchase_order_items]
+    PRODUCTS --> POI
+    SUPPLIERS --> INVOICE[invoices]
+    DOCUMENTS --> INVOICE
+    SUPPLIERS --> SM[supplier_metrics]
+
+    RUNS --> STEPS[workflow_steps]
+    JOBS --> RUNS
+    MODELS[model_versions] --> FORECAST[demand_forecasts]
+    PRODUCTS --> FORECAST
+    WAREHOUSES --> FORECAST
+    MODELS --> ANOM[price_anomalies]
+    PRODUCTS --> ANOM
+    SUPPLIERS --> ANOM
+    MODELS --> RISK[supplier_risk_predictions]
+    SUPPLIERS --> RISK
+    PO --> RISK
+    MODELS --> PERF[model_performance_snapshots]
+
+    PRODUCTS --> RECS[procurement_recommendations]
+    WAREHOUSES --> RECS
+    SUPPLIERS --> RECS
+    RECS --> APPROVAL[recommendation_approvals]
+    USERS --> APPROVAL
+    USERS --> AUDIT[audit_logs]
+    ORG --> AUDIT
+    ORG --> PERF

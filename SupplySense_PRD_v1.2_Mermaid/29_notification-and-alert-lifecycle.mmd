@@ -1,0 +1,25 @@
+flowchart TD
+    EVENT[Business or model event] --> TYPE{Alert type}
+    TYPE --> LOW[Low or critical stock]
+    TYPE --> PRICE[Price anomaly]
+    TYPE --> RISK[Supplier delivery risk]
+    TYPE --> DOC[Failed document-processing job]
+    TYPE --> REC[Pending recommendation]
+    TYPE --> FORECAST[Forecast refresh]
+    LOW --> RULES[Apply organization and user notification preferences]
+    PRICE --> RULES
+    RISK --> RULES
+    DOC --> RULES
+    REC --> RULES
+    FORECAST --> RULES
+    RULES --> DUP{Same unresolved event already notified?}
+    DUP -->|Yes| SUPPRESS[Suppress duplicate notification]
+    DUP -->|No| CREATE[Create notification with link to source record]
+    CREATE --> CHANNEL[Select permitted channel]
+    CHANNEL --> INAPP[In-app notification]
+    CHANNEL --> EMAIL[Email notification]
+    INAPP --> TRACK[Track delivery and review status]
+    EMAIL --> TRACK
+    TRACK --> USER[User opens linked record and reviews]
+    USER --> MARK[Mark reviewed or resolved]
+    SUPPRESS --> LOG[Retain event/notification audit as appropriate]

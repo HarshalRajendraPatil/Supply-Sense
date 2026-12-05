@@ -1,0 +1,12 @@
+node_modules
+dist
+build
+coverage
+.pnpm-store
+pnpm-lock.yaml
+.venv
+packages/contracts/src/ai-client/schema.d.ts
+packages/contracts/openapi/ai-services.openapi.json
+PRD.md
+SupplySense_Implementation_Plan_v1_2.md
+SupplySense_PRD_v1.2_Mermaid

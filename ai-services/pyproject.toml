@@ -1,0 +1,29 @@
+[project]
+name = "supplysense-ai-services"
+version = "0.1.0"
+description = "Private internal FastAPI AI/ML services for SupplySense"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "fastapi>=0.115.12,<1.0.0",
+    "pydantic>=2.11.4,<3.0.0",
+    "pydantic-settings>=2.9.1,<3.0.0",
+    "uvicorn[standard]>=0.34.2,<1.0.0",
+]
+
+[dependency-groups]
+dev = [
+    "httpx>=0.28.1,<1.0.0",
+    "pytest>=8.3.5,<9.0.0",
+    "ruff>=0.11.10,<1.0.0",
+]
+
+[tool.ruff]
+target-version = "py312"
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP", "N"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]

@@ -1,0 +1,16 @@
+flowchart TD
+    INPUT[Approved daily or weekly sales and consumption history] --> JOIN[Join product, warehouse, availability, and context features]
+    JOIN --> QUALITY[Validate missing values, dates, duplicates, units, and stockout periods]
+    QUALITY --> SUFF{Sufficient history for model forecast?}
+    SUFF -->|No| FALLBACK[Use configurable baseline or business minimum-stock policy]
+    SUFF -->|Yes| FEATURES[Create date, weekday, month, seasonal, holiday, promotion, availability features]
+    FEATURES --> LAGS[Create lag and rolling-window features]
+    LAGS --> MODEL[Train or load one global tree-based model across products and warehouses]
+    MODEL --> OPTIONS[XGBoost primary, LightGBM alternative, Prophet or ARIMA optional comparisons]
+    OPTIONS --> QUANTILE[Generate weekly P10, P50, and P90 predictions]
+    FALLBACK --> NOINT[Mark baseline forecast with no prediction interval]
+    QUANTILE --> STORE[Store forecast by product, warehouse, period, model version, and generated time]
+    NOINT --> STORE
+    STORE --> DISPLAY[Display actual history, prediction, uncertainty, and model metadata]
+    DISPLAY --> HORIZON[Support 7, 14, 30, and 90 day horizons]
+    STORE --> OPTIMIZER[Provide uncertainty bounds to procurement optimization]

@@ -1,0 +1,30 @@
+flowchart TD
+    PRODUCT[Running SupplySense MVP] --> BUSINESS[Business metrics]
+    PRODUCT --> TECH[Technical metrics]
+    PRODUCT --> ADOPTION[Product adoption metrics]
+    BUSINESS --> B1[Low-stock detection before stockout]
+    BUSINESS --> B2[Forecast error versus baseline]
+    BUSINESS --> B3[Recommendation acceptance and invoice processing time]
+    BUSINESS --> B4[Supplier risk quality and anomaly review acceptance]
+    BUSINESS --> B5[Simulated purchasing cost, stockout, and excess inventory]
+    TECH --> T1[API latency, dashboard load, and database query performance]
+    TECH --> T2[Document success, OCR time, job failure rate]
+    TECH --> T3[Model inference latency, forecast metrics, uptime]
+    ADOPTION --> A1[Active users and dashboard frequency]
+    ADOPTION --> A2[Uploaded documents and managed suppliers]
+    ADOPTION --> A3[Recommendations reviewed and approved]
+    B1 --> REVIEW[Periodic product and engineering review]
+    B2 --> REVIEW
+    B3 --> REVIEW
+    B4 --> REVIEW
+    B5 --> REVIEW
+    T1 --> REVIEW
+    T2 --> REVIEW
+    T3 --> REVIEW
+    A1 --> REVIEW
+    A2 --> REVIEW
+    A3 --> REVIEW
+    REVIEW --> RISKS[Assess document quality, matching errors, data scarcity, false alerts, bad inputs, hallucinations, duplicate jobs, tenant leakage, scope, synthetic circularity, contract drift, model decay]
+    RISKS --> MITIGATE[Apply confidence review, labeled feedback, baselines, feasibility checks, grounding, idempotency, isolation tests, scope tiers, held-out data, generated contracts, monitoring]
+    MITIGATE --> IMPROVE[Retest, document evidence, and prioritize next iteration]
+    CLAIM[Do not claim real-world cost savings from simulated data] -.-> REVIEW

@@ -1,0 +1,36 @@
+flowchart TB
+    SCOPE[PRD MVP scope] --> MUST[Must: core MVP value]
+    SCOPE --> SHOULD[Should: deliver after Must items]
+    SCOPE --> COULD[Could: time-box or defer]
+
+    MUST --> M1[Authentication and organization management]
+    MUST --> M2[Product, supplier, and warehouse management]
+    MUST --> M3[Document upload, OCR, extraction, and product matching]
+    MUST --> M4[Inventory and sales imports]
+    MUST --> M5[Demand forecasting]
+    MUST --> M6[Price anomaly detection]
+    MUST --> M7[Supplier delivery-risk prediction]
+    MUST --> M8[Procurement optimization]
+    MUST --> M9[Human approval, audit, and prediction history]
+    MUST --> M10[Dashboard]
+    MUST --> M11[Simulation-based policy evaluation]
+
+    SHOULD --> S1[AI-generated explanations]
+    SHOULD --> S2[Model performance monitoring]
+    SHOULD --> S3[Notifications]
+    SHOULD --> S4[MLflow and basic Prometheus/Grafana metrics]
+
+    COULD --> C1[AI Procurement Assistant]
+    COULD --> C2[OpenTelemetry distributed tracing]
+    COULD --> C3[Additional notification channels]
+
+    GATE{Schedule under pressure?}
+    MUST --> GATE
+    SHOULD --> GATE
+    COULD --> GATE
+    GATE -->|Yes| DEFER[Reduce or defer Could items first]
+    DEFER --> SORDER[Then reduce Should items]
+    SORDER --> KEEP[Protect all Must items]
+    GATE -->|No| DELIVER[Deliver Must, Should, and selected Could items]
+    KEEP --> MVP[Demonstrable MVP]
+    DELIVER --> MVP

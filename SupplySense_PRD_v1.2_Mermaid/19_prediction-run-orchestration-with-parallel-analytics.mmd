@@ -1,0 +1,28 @@
+flowchart TD
+    TRIGGER[Scheduled job, newly approved data, or manual request] --> RUN[NestJS creates prediction-run record]
+    RUN --> CUTOFF[Capture organization, scope, horizon, and input cutoff or snapshot]
+    CUTOFF --> ORCH[BullMQ orchestration validates prerequisites]
+    ORCH --> READY{Required data ready and compatible cutoff?}
+    READY -->|No| WAIT[Wait, request data correction, or mark blocked]
+    READY -->|Yes| FANOUT[Fan out independent model jobs]
+    FANOUT --> FCAST[Demand forecast job]
+    FANOUT --> PRICE[Price anomaly job]
+    FANOUT --> RISK[Supplier delivery-risk job]
+    FCAST --> PYF[Node processor calls private Python forecast service]
+    PRICE --> PYP[Node processor calls private Python anomaly service]
+    RISK --> PYR[Node processor calls private Python risk service]
+    PYF --> SAVEF[Validate and persist forecast result]
+    PYP --> SAVEP[Validate and persist anomaly result]
+    PYR --> SAVER[Validate and persist supplier-risk result]
+    SAVEF --> JOIN[Join after all required results complete or accepted partial-result state]
+    SAVEP --> JOIN
+    SAVER --> JOIN
+    JOIN --> INPUTS[Load validated outputs and matching inventory snapshot]
+    INPUTS --> OPT[Run procurement optimization]
+    OPT --> FEASIBLE{Feasible recommendation?}
+    FEASIBLE -->|No| EXPLAINFAIL[Record infeasible constraints and explain no recommendation]
+    FEASIBLE -->|Yes| DRAFT[Persist recommendation draft]
+    DRAFT --> EXPLAIN[Generate evidence-backed explanation when enabled]
+    EXPLAIN --> NOTIFY[Create relevant notifications]
+    EXPLAINFAIL --> NOTIFY
+    NOTIFY --> HUMAN[Authorized user reviews recommendation]

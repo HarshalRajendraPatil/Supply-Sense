@@ -1,0 +1,15 @@
+flowchart TD
+    START[SupplySense MVP release candidate] --> FOUNDATION[Foundation: registration, organization, roles, tenant isolation, products, suppliers, warehouses]
+    FOUNDATION --> DOCS[Documents: upload, OCR, structured extraction, review, duplicate handling, failed-job visibility]
+    DOCS --> INVENTORY[Inventory: imports, stock movements, inventory position, demand forecasts, intervals, actual tracking]
+    INVENTORY --> SUPPLIER[Supplier: delivery records, late-risk probabilities, evaluation, metrics]
+    SUPPLIER --> PRICE[Price: normalized transactions, anomaly alerts, history, reviewer decisions]
+    PRICE --> PROCUREMENT[Procurement: reorder quantity, constraints, risk-aware safety stock, recommendation review and approval]
+    PROCUREMENT --> SIM[Simulation: baseline comparison, no look-ahead, reproducible results, simulated labels]
+    SIM --> QUALITY[Model quality: evaluation reports, baseline comparisons, thresholds, synthetic data documentation]
+    QUALITY --> AI[AI assistant checks when included; grounded backend data and evidence]
+    AI --> DEPLOY[Deployment: Docker, production deployment, CI/CD, logs, backups, load-test report, documentation]
+    DEPLOY --> GATE{All Must-tier acceptance criteria complete?}
+    GATE -->|No| BLOCK[Not ready for public demonstration; track defects and retest]
+    GATE -->|Yes| DONE[Definition of Done: secure deployed product processes procurement data, generates and evaluates predictions, creates explainable recommendations, and supports human approval or rejection]
+    DONE --> EVIDENCE[Retain test evidence, model versions, audit records, prediction history, and simulation labels]

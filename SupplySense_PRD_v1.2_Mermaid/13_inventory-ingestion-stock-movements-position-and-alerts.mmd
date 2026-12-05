@@ -1,0 +1,23 @@
+flowchart TD
+    SOURCE[Approved invoices, purchase orders, sales imports, manual adjustments] --> VALIDATE[Validate organization, product, warehouse, unit, date, and quantity]
+    VALIDATE --> TX[Transactional inventory update]
+    TX --> MOVEMENT[Append inventory_movements record]
+    TX --> BALANCE[Update inventory_balances]
+    BALANCE --> SNAP[Current warehouse stock snapshot]
+    SNAP --> CALC[Calculate inventory position]
+    CALC --> FORMULA[On-hand + confirmed incoming - reserved]
+    FORMULA --> STATUS{Compare with configured thresholds and reorder point}
+    STATUS -->|Zero available or out| OUT[Out-of-stock alert]
+    STATUS -->|Critical threshold| CRIT[Critical stock alert]
+    STATUS -->|Below reorder point| LOW[Low-stock or reorder alert]
+    STATUS -->|Above desired level| OVER[Overstock alert]
+    STATUS -->|Within range| OK[Healthy stock state]
+    OUT --> ALERTS[Create deduplicated alert record]
+    CRIT --> ALERTS
+    LOW --> ALERTS
+    OVER --> ALERTS
+    OK --> DASH[Update inventory dashboard]
+    ALERTS --> DASH
+    BALANCE --> DASH
+    SALES[Actual sales or consumption history] --> DEMAND[Separate demand observations for forecasting]
+    NOTE[Stock snapshot is not a substitute for sales history; account for stockout periods] -.-> DEMAND

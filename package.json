@@ -1,0 +1,42 @@
+{
+  "name": "supplysense",
+  "version": "0.1.0",
+  "private": true,
+  "description": "SupplySense AI-powered B2B procurement and supplier risk intelligence platform",
+  "packageManager": "pnpm@10.12.1",
+  "pnpm": {
+    "onlyBuiltDependencies": [
+      "esbuild"
+    ]
+  },
+  "engines": {
+    "node": ">=22.0.0",
+    "pnpm": ">=10.0.0"
+  },
+  "scripts": {
+    "dev:infra": "docker compose up -d postgres redis s3-perm-init s3 s3-init",
+    "dev:infra:down": "docker compose down",
+    "dev:api": "pnpm --filter @supplysense/api dev",
+    "dev:web": "pnpm --filter @supplysense/web dev",
+    "dev:ai": "cd ai-services && uv run uvicorn app.main:app --reload --host 0.0.0.0 --port 8000",
+    "build": "pnpm --filter @supplysense/contracts build && pnpm --filter @supplysense/api build && pnpm --filter @supplysense/web build",
+    "lint": "pnpm -r --if-present lint && pnpm lint:ai",
+    "lint:ai": "cd ai-services && uv run ruff check .",
+    "format": "prettier --write \"apps/**/*.{ts,tsx,js,jsx,json,css}\" \"packages/**/*.{ts,js,json}\" \"*.{json,md,yml,yaml}\" && pnpm format:ai",
+    "format:check": "prettier --check \"apps/**/*.{ts,tsx,js,jsx,json,css}\" \"packages/**/*.{ts,js,json}\" \"*.{json,md,yml,yaml}\" && pnpm format:check:ai",
+    "format:ai": "cd ai-services && uv run ruff format .",
+    "format:check:ai": "cd ai-services && uv run ruff format --check .",
+    "typecheck": "pnpm -r --if-present typecheck",
+    "test": "pnpm -r --if-present test && pnpm test:ai",
+    "test:ai": "cd ai-services && uv run pytest",
+    "contracts:generate": "bash scripts/generate-ai-client.sh",
+    "contracts:check": "bash scripts/check-ai-client.sh"
+  },
+  "devDependencies": {
+    "@eslint/js": "^9.26.0",
+    "eslint": "^9.26.0",
+    "prettier": "^3.5.3",
+    "typescript": "^5.8.3",
+    "typescript-eslint": "^8.31.1"
+  }
+}

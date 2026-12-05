@@ -1,0 +1,25 @@
+flowchart TD
+    CODE[Feature or change] --> UNIT[Unit tests]
+    UNIT --> TS[Jest: NestJS services, permissions, queue payloads, idempotency]
+    UNIT --> PY[pytest: Python schemas, OCR, models, optimization]
+    TS --> API[API and integration tests]
+    PY --> AI[AI pipeline and contract tests]
+    API --> NESTTEST[Jest and Supertest; Prisma transactions; PostgreSQL and Redis test services]
+    AI --> PYTEST[Python service contracts, malformed responses, timeout and retry behavior]
+    NESTTEST --> E2E[End-to-end workflow tests]
+    PYTEST --> E2E
+    E2E --> PLAY[Playwright: register, upload, process, review, import, predict, recommend, approve]
+    PLAY --> SECURITY[Security tests]
+    SECURITY --> S1[Tenant leakage and privilege escalation]
+    SECURITY --> S2[Malicious files, token expiry, SQL injection, unauthorized downloads]
+    SECURITY --> S3[Prompt injection, queue tampering, private endpoint exposure, secret leakage]
+    S1 --> LOAD[Load and performance tests]
+    S2 --> LOAD
+    S3 --> LOAD
+    LOAD --> TOOL[k6 or Locust with load-test dataset]
+    TOOL --> SCENARIOS[Concurrent reads, bulk imports, document uploads, queue throughput, nightly prediction run]
+    SCENARIOS --> REPORT[Record latency percentiles, throughput, errors, and tuning decisions]
+    REPORT --> RELEASE{All required quality gates pass?}
+    RELEASE -->|Yes| READY[Eligible for deployment]
+    RELEASE -->|No| FIX[Fix defects and rerun affected test layers]
+    FIX --> UNIT
