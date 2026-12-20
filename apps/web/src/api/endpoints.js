@@ -1,0 +1,159 @@
+import { apiDownload, apiRequest } from './client.js';
+
+/**
+ * Single readable map of all SupplySense backend endpoints.
+ * Components import domain APIs from here instead of scattering raw URL strings.
+ */
+export const authApi = {
+  login: (body) => apiRequest('/auth/login', { method: 'POST', body }),
+  register: (body) => apiRequest('/auth/register', { method: 'POST', body }),
+  logout: () => apiRequest('/auth/logout', { method: 'POST' }),
+  me: () => apiRequest('/auth/me'),
+  forgotPassword: (email) => apiRequest('/auth/forgot-password', { method: 'POST', body: { email } }),
+  resetPassword: (body) => apiRequest('/auth/reset-password', { method: 'POST', body }),
+};
+
+export const orgApi = {
+  getCurrent: () => apiRequest('/organizations/current'),
+  updateCurrent: (body) => apiRequest('/organizations/current', { method: 'PATCH', body }),
+  listMembers: () => apiRequest('/organizations/current/members'),
+  inviteMember: (body) => apiRequest('/organizations/current/members', { method: 'POST', body }),
+  updateMember: (id, body) =>
+    apiRequest(`/organizations/current/members/${id}`, { method: 'PATCH', body }),
+};
+
+export const usersApi = {
+  updateProfile: (body) => apiRequest('/users/me', { method: 'PATCH', body }),
+  changePassword: (body) => apiRequest('/users/me/password', { method: 'POST', body }),
+};
+
+export const warehousesApi = {
+  list: (includeArchived = false) =>
+    apiRequest(`/warehouses${includeArchived ? '?includeArchived=true' : ''}`),
+  create: (body) => apiRequest('/warehouses', { method: 'POST', body }),
+  update: (id, body) => apiRequest(`/warehouses/${id}`, { method: 'PATCH', body }),
+  archive: (id) => apiRequest(`/warehouses/${id}`, { method: 'DELETE' }),
+};
+
+export const productsApi = {
+  list: (params = {}) => {
+    const qs = new URLSearchParams(params).toString();
+    return apiRequest(`/products${qs ? `?${qs}` : ''}`);
+  },
+  get: (id) => apiRequest(`/products/${id}`),
+  create: (body) => apiRequest('/products', { method: 'POST', body }),
+  update: (id, body) => apiRequest(`/products/${id}`, { method: 'PATCH', body }),
+  archive: (id) => apiRequest(`/products/${id}`, { method: 'DELETE' }),
+  upsertSupplierOffer: (id, body) =>
+    apiRequest(`/products/${id}/supplier-products`, { method: 'POST', body }),
+  removeSupplierOffer: (id, offerId) =>
+    apiRequest(`/products/${id}/supplier-products/${offerId}`, { method: 'DELETE' }),
+  listMatchCandidates: () => apiRequest('/products/match/candidates'),
+  match: (body) => apiRequest('/products/match', { method: 'POST', body }),
+  confirmMatch: (id, body) => apiRequest(`/products/match/${id}/confirm`, { method: 'POST', body }),
+  merge: (body) => apiRequest('/products/merge', { method: 'POST', body }),
+};
+
+export const suppliersApi = {
+  list: (params = {}) => {
+    const qs = new URLSearchParams(params).toString();
+    return apiRequest(`/suppliers${qs ? `?${qs}` : ''}`);
+  },
+  get: (id) => apiRequest(`/suppliers/${id}`),
+  create: (body) => apiRequest('/suppliers', { method: 'POST', body }),
+  update: (id, body) => apiRequest(`/suppliers/${id}`, { method: 'PATCH', body }),
+  recomputeMetrics: (id) => apiRequest(`/suppliers/${id}/metrics`),
+  getRisk: (id) => apiRequest(`/suppliers/${id}/risk`),
+  compare: (productId) => apiRequest(`/suppliers/compare?productId=${encodeURIComponent(productId)}`),
+};
+
+export const inventoryApi = {
+  listBalances: (params = {}) => {
+    const qs = new URLSearchParams(params).toString();
+    return apiRequest(`/inventory${qs ? `?${qs}` : ''}`);
+  },
+  getBySku: (sku) => apiRequest(`/inventory/${encodeURIComponent(sku)}`),
+  listAlerts: () => apiRequest('/inventory/alerts'),
+  listMovements: (limit = 50) => apiRequest(`/inventory/movements?limit=${limit}`),
+  recordMovement: (body) => apiRequest('/inventory/movements', { method: 'POST', body }),
+  updateThresholds: (balanceId, body) =>
+    apiRequest(`/inventory/balances/${balanceId}/thresholds`, { method: 'PATCH', body }),
+  importFile: (file, mode = 'inventory') => {
+    const formData = new FormData();
+    formData.append('file', file);
+    const endpoint = mode === 'sales' ? '/inventory/sales/import' : '/inventory/import';
+    return apiRequest(endpoint, { method: 'POST', body: formData, isFormData: true });
+  },
+  listSales: (limit = 50) => apiRequest(`/inventory/sales?limit=${limit}`),
+  recordSalesEntry: (body) => apiRequest('/inventory/sales', { method: 'POST', body }),
+};
+
+export const procurementApi = {
+  listRecommendations: (limit = 50) => apiRequest(`/recommendations?limit=${limit}`),
+  getRecommendation: (id) => apiRequest(`/recommendations/${id}`),
+  generateRecommendations: (body = {}) =>
+    apiRequest('/recommendations/generate', { method: 'POST', body }),
+  modifyRecommendation: (id, body) =>
+    apiRequest(`/recommendations/${id}`, { method: 'PATCH', body }),
+  decideRecommendation: (id, action, body) =>
+    apiRequest(`/recommendations/${id}/${action}`, { method: 'POST', body }),
+  listPurchaseOrders: (limit = 50) => apiRequest(`/purchase-orders?limit=${limit}`),
+  getPurchaseOrder: (id) => apiRequest(`/purchase-orders/${id}`),
+  createPurchaseOrder: (body) => apiRequest('/purchase-orders', { method: 'POST', body }),
+  updatePoStatus: (id, status, notes) =>
+    apiRequest(`/purchase-orders/${id}/status`, {
+      method: 'PATCH',
+      body: notes ? { status, notes } : { status },
+    }),
+  listInvoices: (limit = 50) => apiRequest(`/invoices?limit=${limit}`),
+  getInvoice: (id) => apiRequest(`/invoices/${id}`),
+  createInvoice: (body) => apiRequest('/invoices', { method: 'POST', body }),
+  updateInvoiceApproval: (id, approvalStatus, notes) =>
+    apiRequest(`/invoices/${id}/approve`, {
+      method: 'PATCH',
+      body: notes ? { approvalStatus, notes } : { approvalStatus },
+    }),
+  listDeliveries: (limit = 50) => apiRequest(`/deliveries?limit=${limit}`),
+  recordDelivery: (body) => apiRequest('/deliveries', { method: 'POST', body }),
+};
+
+export const documentsApi = {
+  list: (limit = 50) => apiRequest(`/documents?limit=${limit}`),
+  initiateUpload: (body) => apiRequest('/documents/upload/initiate', { method: 'POST', body }),
+  completeUpload: (id) => apiRequest(`/documents/${id}/upload/complete`, { method: 'POST' }),
+  download: (id, fileName) => apiDownload(`/documents/${id}/download`, fileName),
+  updateExtraction: (id, body) =>
+    apiRequest(`/documents/${id}/extraction`, { method: 'PATCH', body }),
+  approve: (id, body) => apiRequest(`/documents/${id}/approve`, { method: 'POST', body }),
+  reject: (id, body = {}) => apiRequest(`/documents/${id}/reject`, { method: 'POST', body }),
+};
+
+export const dashboardApi = {
+  getSummary: () => apiRequest('/dashboard/summary'),
+};
+
+export const intelligenceApi = {
+  listForecasts: () => apiRequest('/forecasts'),
+  queueForecast: (horizonDays = 14) =>
+    apiRequest('/forecasts/generate', { method: 'POST', body: { horizonDays } }),
+  listAnomalies: () => apiRequest('/anomalies'),
+  queueAnomalyScan: () => apiRequest('/anomalies/scan', { method: 'POST', body: {} }),
+  reviewAnomaly: (id, body) => apiRequest(`/anomalies/${id}/review`, { method: 'PATCH', body }),
+  listSimulations: () => apiRequest('/simulations'),
+  queueSimulation: (body) => apiRequest('/simulations', { method: 'POST', body }),
+};
+
+export const jobsApi = {
+  list: (limit = 50) => apiRequest(`/jobs?limit=${limit}`),
+  retry: (id) => apiRequest(`/jobs/${id}/retry`, { method: 'POST' }),
+};
+
+export const notificationsApi = {
+  list: (limit = 50) => apiRequest(`/notifications?limit=${limit}`),
+  markRead: (id) => apiRequest(`/notifications/${id}/read`, { method: 'PATCH' }),
+  markAllRead: () => apiRequest('/notifications/read-all', { method: 'POST' }),
+};
+
+export const auditApi = {
+  list: (limit = 40) => apiRequest(`/audit?limit=${limit}`),
+};

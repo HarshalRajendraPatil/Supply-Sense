@@ -1,0 +1,251 @@
+import { useCallback, useEffect, useState } from 'react';
+import { useParams } from 'react-router-dom';
+import { Pencil, Plus, RefreshCw, Scale, Search } from 'lucide-react';
+import { PERMISSIONS } from '@supplysense/contracts';
+import { productsApi, suppliersApi } from '../../api/endpoints.js';
+import { useAuth } from '../../context/AuthContext.jsx';
+import { useToast } from '../../context/ToastContext.jsx';
+import { useDocumentTitle } from '../../hooks/useDocumentTitle.js';
+import { formatCurrency } from '../../utils/format.js';
+import { Button, Card, DataTable, Field, Modal, PageHeader, Select, StatusBadge, Input } from '../../components/ui/index.js';
+import { SupplierFormModal } from './SupplierFormModal.jsx';
+
+export function SuppliersPage() {
+  useDocumentTitle('Suppliers');
+  const { id: routeSupplierId } = useParams();
+  const { can } = useAuth();
+  const toast = useToast();
+  const [suppliers, setSuppliers] = useState([]);
+  const [products, setProducts] = useState([]);
+  const [search, setSearch] = useState('');
+  const [showArchived, setShowArchived] = useState(false);
+
+  const [formOpen, setFormOpen] = useState(false);
+  const [editingSupplier, setEditingSupplier] = useState(null);
+  const [compareOpen, setCompareOpen] = useState(false);
+  const [compareProductId, setCompareProductId] = useState('');
+  const [comparison, setComparison] = useState([]);
+  const [selectedSupplier, setSelectedSupplier] = useState(null);
+
+  const loadData = useCallback(async () => {
+    try {
+      const [sRes, pRes] = await Promise.all([
+        suppliersApi.list({
+          limit: 100,
+          ...(search ? { search } : {}),
+          ...(showArchived ? { includeArchived: 'true' } : {}),
+        }),
+        productsApi.list({ limit: 100 }),
+      ]);
+      setSuppliers(sRes.items || []);
+      setProducts(pRes.items || []);
+      if (!compareProductId && pRes.items?.[0]) {
+        setCompareProductId(pRes.items[0].id);
+      }
+    } catch (err) {
+      toast.error(err.message);
+    }
+  }, [search, showArchived, toast, compareProductId]);
+
+  useEffect(() => {
+    loadData();
+  }, [loadData]);
+
+  const openDetail = useCallback(async (supplierId) => {
+    try {
+      setSelectedSupplier(await suppliersApi.get(supplierId));
+    } catch (err) {
+      toast.error(err.message);
+    }
+  }, [toast]);
+
+  useEffect(() => {
+    if (routeSupplierId) openDetail(routeSupplierId);
+  }, [routeSupplierId, openDetail]);
+
+  async function refreshSupplierMetrics(supplierId) {
+    try {
+      await suppliersApi.recomputeMetrics(supplierId);
+      toast.success('Supplier delivery metrics refreshed');
+      await openDetail(supplierId);
+      loadData();
+    } catch (err) {
+      toast.error(err.message);
+    }
+  }
+
+  async function runCompare(prodId) {
+    if (!prodId) return;
+    try {
+      const res = await suppliersApi.compare(prodId);
+      setComparison(res.comparison || []);
+    } catch (err) {
+      toast.error(err.message);
+    }
+  }
+
+  function deriveRiskBadge(m) {
+    if (!m || m.deliveredOrders < 3) return 'insufficient_data';
+    if ((m.lateDeliveryRate || 0) > 0.5) return 'high';
+    if ((m.lateDeliveryRate || 0) >= 0.2) return 'medium';
+    return 'low';
+  }
+
+  return (
+    <div>
+      <PageHeader
+        title="Suppliers & Reliability"
+        subtitle="Track delivery history, on-time rates, lead times, MOQs, and compare offers per SKU."
+        actions={
+          <>
+            <Button variant="secondary" onClick={() => { setCompareOpen(true); runCompare(compareProductId); }}>
+              <Scale className="h-4 w-4" aria-hidden="true" />
+              Compare Suppliers
+            </Button>
+            {can(PERMISSIONS.SUPPLIERS_WRITE) && (
+              <Button onClick={() => { setEditingSupplier(null); setFormOpen(true); }}>
+                <Plus className="h-4 w-4" aria-hidden="true" />
+                Add Supplier
+              </Button>
+            )}
+          </>
+        }
+      />
+
+      <search className="block mb-4">
+        <Card className="p-3.5 flex flex-col sm:flex-row sm:items-center gap-3 justify-between">
+          <div className="relative flex-1 max-w-md">
+            <Search className="h-4 w-4 absolute left-3 top-1/2 -translate-y-1/2" style={{ color: 'var(--text-muted)' }} aria-hidden="true" />
+            <Input aria-label="Search suppliers" placeholder="Search supplier name, code, or contact..." value={search} onChange={(e) => setSearch(e.target.value)} className="pl-9" />
+          </div>
+          <label className="inline-flex items-center gap-2 text-xs cursor-pointer" style={{ color: 'var(--text-secondary)' }}>
+            <input type="checkbox" checked={showArchived} onChange={(e) => setShowArchived(e.target.checked)} />
+            Show archived suppliers
+          </label>
+        </Card>
+      </search>
+
+      <DataTable
+        caption="Suppliers and historical delivery performance"
+        columns={[
+          {
+            key: 'name',
+            label: 'Supplier',
+            render: (r) => (
+              <button type="button" onClick={() => openDetail(r.id)} className="text-left font-medium hover:underline cursor-pointer bg-transparent border-0 p-0" style={{ color: 'var(--brand)' }}>
+                {r.name}
+                {r.code && <span className="ml-2 font-mono-data text-xs" style={{ color: 'var(--text-muted)' }}>{r.code}</span>}
+              </button>
+            ),
+          },
+          { key: 'quotedLeadTimeDays', label: 'Lead Time', align: 'right', render: (r) => `${r.quotedLeadTimeDays}d` },
+          { key: 'orders', label: 'Deliveries', align: 'right', render: (r) => r.metrics?.deliveredOrders ?? 0 },
+          {
+            key: 'lateRate',
+            label: 'Late %',
+            align: 'right',
+            render: (r) =>
+              r.metrics?.lateDeliveryRate !== null && r.metrics?.lateDeliveryRate !== undefined
+                ? `${Math.round(r.metrics.lateDeliveryRate * 100)}%`
+                : '—',
+          },
+          { key: 'risk', label: 'Delivery Risk', render: (r) => <StatusBadge status={deriveRiskBadge(r.metrics)} /> },
+          { key: 'status', label: 'Status', render: (r) => <StatusBadge status={r.status} /> },
+          {
+            key: 'actions',
+            label: 'Actions',
+            align: 'right',
+            render: (r) =>
+              can(PERMISSIONS.SUPPLIERS_WRITE) ? (
+                <Button size="sm" variant="ghost" onClick={() => { setEditingSupplier(r); setFormOpen(true); }} aria-label={`Edit ${r.name}`}>
+                  <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
+                </Button>
+              ) : '—',
+          },
+        ]}
+        rows={suppliers}
+        emptyMessage="No suppliers found. Add your first supplier to track deliveries."
+      />
+
+      <SupplierFormModal open={formOpen} onClose={() => setFormOpen(false)} supplier={editingSupplier} onSuccess={loadData} />
+
+      <Modal open={Boolean(selectedSupplier)} onClose={() => setSelectedSupplier(null)} title={selectedSupplier?.supplier?.name || 'Supplier Details'} size="lg">
+        {selectedSupplier && (
+          <div className="space-y-5">
+            <div className="flex flex-wrap justify-end gap-2">
+              <Button size="sm" variant="secondary" onClick={() => refreshSupplierMetrics(selectedSupplier.supplier.id)}>
+                <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+                Recompute Metrics
+              </Button>
+              {can(PERMISSIONS.SUPPLIERS_WRITE) && (
+                <Button size="sm" onClick={() => { setEditingSupplier(selectedSupplier.supplier); setSelectedSupplier(null); setFormOpen(true); }}>
+                  <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
+                  Edit Supplier
+                </Button>
+              )}
+            </div>
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+              <Card className="p-3">
+                <p className="text-xs m-0" style={{ color: 'var(--text-muted)' }}>Total Orders</p>
+                <p className="text-lg font-semibold m-0 tabular-nums">{selectedSupplier.metrics?.totalOrders ?? 0}</p>
+              </Card>
+              <Card className="p-3">
+                <p className="text-xs m-0" style={{ color: 'var(--text-muted)' }}>Late Deliveries</p>
+                <p className="text-lg font-semibold m-0 tabular-nums">{selectedSupplier.metrics?.lateOrders ?? 0}</p>
+              </Card>
+              <Card className="p-3">
+                <p className="text-xs m-0" style={{ color: 'var(--text-muted)' }}>Avg Delay</p>
+                <p className="text-lg font-semibold m-0 tabular-nums">{selectedSupplier.metrics?.averageDelayDays ?? 0}d</p>
+              </Card>
+              <Card className="p-3">
+                <p className="text-xs m-0 mb-1" style={{ color: 'var(--text-muted)' }}>Risk Level</p>
+                <StatusBadge status={selectedSupplier.risk?.riskCategory || 'insufficient_data'} />
+              </Card>
+            </div>
+            {selectedSupplier.risk?.note && (
+              <p className="text-xs m-0" style={{ color: 'var(--text-muted)' }}>{selectedSupplier.risk.note}</p>
+            )}
+            <div>
+              <h2 className="text-sm font-semibold mb-2">Products Supplied</h2>
+              <DataTable
+                caption="Products offered by supplier"
+                columns={[
+                  { key: 'sku', label: 'SKU', render: (r) => <span className="font-mono-data text-xs">{r.product?.sku}</span> },
+                  { key: 'name', label: 'Product', render: (r) => r.supplierProductName },
+                  { key: 'price', label: 'Normalized Unit Price', align: 'right', render: (r) => formatCurrency(r.normalizedUnitPriceMinor, r.currency) },
+                  { key: 'moq', label: 'MOQ', align: 'right' },
+                  { key: 'leadTimeDays', label: 'Lead Time', align: 'right', render: (r) => `${r.leadTimeDays}d` },
+                ]}
+                rows={selectedSupplier.productsSupplied || []}
+                emptyMessage="No supplier-product offers linked yet. Link them from Products → click a SKU."
+              />
+            </div>
+          </div>
+        )}
+      </Modal>
+
+      <Modal open={compareOpen} onClose={() => setCompareOpen(false)} title="Compare Suppliers by Product" size="lg">
+        <div className="space-y-4">
+          <Field label="Select Canonical Product" htmlFor="cmp-prod">
+            <Select id="cmp-prod" value={compareProductId} onChange={(e) => { setCompareProductId(e.target.value); runCompare(e.target.value); }}>
+              {products.map((p) => <option key={p.id} value={p.id}>{p.sku} — {p.canonicalName}</option>)}
+            </Select>
+          </Field>
+          <DataTable
+            caption="Supplier comparison for selected SKU"
+            rowKey={(r) => r.offerId}
+            columns={[
+              { key: 'supplier', label: 'Supplier', render: (r) => r.supplier?.name || '—' },
+              { key: 'normalizedUnitPriceMinor', label: 'Unit Price (Norm.)', align: 'right', render: (r) => formatCurrency(r.normalizedUnitPriceMinor, r.currency) },
+              { key: 'leadTimeDays', label: 'Lead Time', align: 'right', render: (r) => `${r.leadTimeDays}d` },
+              { key: 'moq', label: 'MOQ', align: 'right' },
+              { key: 'risk', label: 'Delivery Risk', render: (r) => <StatusBadge status={r.risk?.riskCategory || 'insufficient_data'} /> },
+            ]}
+            rows={comparison}
+            emptyMessage="No supplier offers exist for this product yet."
+          />
+        </div>
+      </Modal>
+    </div>
+  );
+}

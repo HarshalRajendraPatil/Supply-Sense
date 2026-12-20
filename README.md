@@ -1,0 +1,186 @@
+# SupplySense — AI Procurement & Supplier Risk Intelligence Platform
+
+SupplySense is a B2B multi-tenant SaaS procurement intelligence platform built from [SupplySense_PRD_v1_4_MERN_Python_AI.md](./SupplySense_PRD_v1_4_MERN_Python_AI.md).
+
+We are building **MERN-first** (React, Express, Node.js, MongoDB/Mongoose, JavaScript ES modules) before layering on Redis/BullMQ queues, caching, S3/MinIO object storage, and private Python FastAPI AI/ML services.
+
+---
+
+## Project Progress Tracker
+
+### ✅ Built (MERN Foundation — Complete)
+
+#### Architecture & Shared Packages
+- [x] Active-only monorepo layout using npm workspaces (`apps/api`, `apps/web`, `packages/contracts`, `packages/utils`, `docs/`).
+- [x] `@supplysense/utils`: integer minor-unit money math, currency formatting, inventory position (`onHand + incoming - reserved`), available-to-promise, stock status classification, deterministic reorder-point & risk-adjusted safety-stock helpers, MOQ/pack-size rounding, SKU & document identifier normalization, unit price normalization, and UTC late-delivery check with configurable grace days.
+- [x] `@supplysense/contracts`: shared Zod request/validation schemas, domain enums, pagination schema, and configurable 4-role RBAC permission matrix (`admin`, `procurement_manager`, `inventory_manager`, `viewer`).
+
+#### Backend (`apps/api` — Express.js + Mongoose + Zod + Swagger)
+- [x] Environment validation (`src/config/env.js`), structured Pino logging with secret redaction, request correlation IDs, Helmet security headers, strict CORS, rate limiting, NoSQL injection key sanitization, centralized safe error handler, and OpenAPI/Swagger UI at `/api/docs`.
+- [x] Complete PRD v1.4 MongoDB/Mongoose data model layer (`34` collections) with tenant-scoped compound indexes, unique constraints, append-only ledgers (`inventoryMovements`, `auditLogs`), integer minor-unit money fields, and `scripts/sync-indexes.js`.
+- [x] **Auth & Multi-Tenant Security** (`/api/v1/auth`): user registration + atomic organization + Admin membership + default warehouse creation in a MongoDB transaction, bcryptjs password hashing, short-lived Bearer JWT access token, `HttpOnly` refresh token cookie with rotation & replay/reuse revocation, logout, `/auth/me`, forgot/reset password flow (dev token returned only in non-production while email delivery is deferred).
+- [x] **Organizations, Users & RBAC** (`/api/v1/organizations`, `/api/v1/users`): org settings (currency, timezone, grace period, risk thresholds), member listing/adding/role updates, profile & notification preferences, password change.
+- [x] **Warehouses** (`/api/v1/warehouses`): full CRUD & soft-archive.
+- [x] **Products & Matching** (`/api/v1/products`): canonical SKU CRUD & soft-archive, supplier-specific product offers (`supplierProducts`) with normalized unit pricing, deterministic token + structured-attribute product matching, labeled human match confirmation/rejection feedback, and transactional manual product merge with audit trail.
+- [x] **Suppliers & Reliability** (`/api/v1/suppliers`): CRUD, server-computed delivery metrics (`onTimeRate`, `lateDeliveryRate`, `averageDelayDays`, `fulfillmentRate`, quality issues), risk summary with transparent `insufficient_data` state (`< 3` deliveries), and multi-supplier comparison per SKU.
+- [x] **Inventory & Sales History** (`/api/v1/inventory`): balances with calculated incoming stock (from open confirmed/partial POs), Inventory Position, ATP, stock alerts (`out_of_stock`, `critical`, `low`, `approaching_reorder`, `overstock`), atomic transactional & idempotent stock movements, threshold updates, CSV/XLSX bulk import (`csv-parse` + `exceljs`) with per-row error reporting, and sales history CRUD/import (`available` / `stockout` / `unknown`).
+- [x] **Procurement & Approvals** (`/api/v1/purchase-orders`, `/invoices`, `/deliveries`, `/recommendations`, `/simulations`):
+  - PO creation with line-item minor-unit totals & enforced status transitions.
+  - Invoices with duplicate detection (`org + supplier + normalized invoiceNumber`) & approval workflow.
+  - Deliveries recorded transactionally (updates PO received quantities/status, evaluates late flag with grace period, optionally posts atomic inventory receipts, recomputes `supplierMetrics`, and triggers late-delivery notification).
+  - Rule-based deterministic procurement recommendations (`source: 'rule_based_mern'`) with full human review/modify/approve/reject/defer workflow, approval audit trail, and optional automatic Draft PO creation inside a MongoDB transaction.
+- [x] **Documents** (`/api/v1/documents`): pluggable local disk storage adapter (`LocalStorageAdapter` with HMAC-signed short-lived upload tokens, path-traversal protection, magic-byte validation for PDF/PNG/JPEG/XLSX/CSV, size limits), SHA-256 duplicate hash flagging, authorized download streaming, manual extraction editing, and transactional approval creating a verified `Invoice` + `ProcessingJob` + `OutboxEvent`.
+- [x] **Dashboard, Notifications, Audit & Jobs**: aggregated KPI/chart/alert/activity summary (`/api/v1/dashboard/summary`), deduplicated in-app notifications, append-only audit log API, and durable public `processingJobs` API (no Redis internals exposed).
+- [x] **AI/BullMQ-Ready Endpoints (Honest Stubs)**: `/api/v1/forecasts`, `/api/v1/models/forecasting`, `/api/v1/anomalies`, `/api/v1/simulations`, and `/api/v1/assistant` backed by real MongoDB schemas; live LLM chat returns HTTP `503` (`AI_SERVICE_NOT_CONFIGURED`) and job triggers persist queued MongoDB `processingJobs` records (`202 Accepted`) awaiting BullMQ + Python AI services.
+- [x] Idempotent synthetic demo seed script (`npm run seed`) with all 4 roles and realistic industrial data clearly marked as synthetic (fixed duplicate supplier-product modulo collision during Atlas seeding).
+- [x] **Live MongoDB Atlas Verification**: synced indexes across all `34` Mongoose models (`npm run db:indexes`), seeded synthetic demo organization (`Meridian Industrial Supply (Synthetic Demo)`), and verified `200 OK` responses across `/health`, `/auth/login`, `/auth/me`, `/dashboard/summary`, `/inventory`, `/inventory/alerts`, `/products`, `/suppliers`, `/purchase-orders`, `/invoices`, `/deliveries`, `/recommendations`, `/documents`, `/notifications`, `/audit`, and `/jobs`.
+- [x] **Layered Modular Refactor**:
+  - Backend: centralized [routes/v1.js](apps/api/src/routes/v1.js), thin [app.js](apps/api/src/app.js), shared [serialize.js](apps/api/src/utils/serialize.js) & [tenantGuards.js](apps/api/src/utils/tenantGuards.js), `validateObjectIdParam`, clean `routes → controller → service` layering for `auth`, `documents`, and `dashboard`, and opt-in [dbHelper.js](apps/api/tests/dbHelper.js) so unit tests run in ~0.2s without starting MongoDB.
+  - Frontend: centralized [endpoints.js](apps/web/src/api/endpoints.js) API map, [components/ui/index.js](apps/web/src/components/ui/index.js) barrel, reusable [useAsyncResource.js](apps/web/src/hooks/useAsyncResource.js) hook, and modular extracted modals/tabs for `Products`, `Suppliers`, `Inventory`, `Procurement`, and `Settings`.
+  - Documented end-to-end request/data flow diagram in [architecture.md](docs/architecture.md).
+- [x] **Complete MERN UI Controls & Gap-Audit Fixes**:
+  - Products: `ProductDetailModal` (balances + **Supplier Offers / Pricing / Pack Qty / MOQ / Lead Time / Preferred editor + unlink**), `ProductFormModal` (Create/Edit + restore archived), `MergeProductsModal` (transactional merge with counts & archived-source guard), `MatchDescriptionModal`.
+  - Suppliers: `SupplierFormModal` (Create/Edit + `active`/`inactive`/`archived`), show-archived toggle, Recompute Metrics button inside detail view.
+  - Inventory: `EditThresholdsModal` (per-warehouse ROP, Safety Stock, Max Stock), `RecordSalesModal` (manual sales entry with `available`/`stockout`/`unknown`).
+  - Procurement: `RecommendationReviewModal` (**Modify Qty/Supplier/Date** + Approve/Defer/Reject), multi-line `CreatePoModal` & `CreateInvoiceModal` (shared reusable `LineItemsEditor` with live subtotal/discount/tax/total preview), `PurchaseOrderDetailModal` (line items + received progress + totals), `InvoiceDetailModal` (`GET /api/v1/invoices/:id` with linked PO, GST/Tax ID, source document, approver name, line items, and inline Approve/Reject actions), full PO status buttons (`Mark Sent`, `Confirm`, `Cancel`), delivery status guard (`confirmed`/`partially_received` only) + cross-tenant product verification.
+  - Security & hardening: rotated `JWT_ACCESS_SECRET` and `STORAGE_SIGNING_SECRET` to 384-bit CSPRNG values in local `.env` files, upgraded `multer` to `^2.5.0`, added dedicated `refreshLimiter` (`300 / 15m`) separate from brute-force `authLimiter` (`40 / 15m`) so normal reloads never trigger `429` logouts, and fixed `PageHeader` desktop button wrapping.
+  - Documents, labels & auth polish: renamed `New Invoice` / `Create Supplier Invoice` → **`Record Supplier Invoice`**, promoted `LineItemsEditor` to shared [components/LineItemsEditor.jsx](apps/web/src/components/LineItemsEditor.jsx) (with `hydrateLineItems`) reused by PO, Invoice, and extracted [DocumentReviewModal.jsx](apps/web/src/features/documents/DocumentReviewModal.jsx), added transactional `POST /api/v1/documents/:id/reject` with status guards (`ALREADY_APPROVED`, `ALREADY_REJECTED`, `DOCUMENT_REJECTED`), Swagger docs, and UI reject flow, and migrated all remaining raw `apiRequest` calls in `AuthContext.jsx` to `authApi` (`0` raw calls remain outside `api/`).
+  - Permanent Playwright E2E suite ([e2e/qa-suite.mjs](e2e/qa-suite.mjs), `npm run test:e2e`, `playwright-core` devDependency, `e2e/artifacts/` gitignored): `29/29` checks passed, `0` page errors, `0` failed requests, `0` horizontal/modal overflows across `1440×900`, `768×1024`, and `390×844` in Light & Dark modes (including 2-line PO + 2-line Invoice + `approvedBy.name`, multi-line Document save/reopen/approve, Document Reject, and Viewer RBAC hiding).
+  - Settings: `WarehousesTab` (Edit/Archive/Restore + default flag), `MembersTab` (inline Role & Status management + self-demote & self-suspend protection), `OrganizationTab` (Monthly Budget + Risk Thresholds), `AccountTab` (Profile Name + Notification Preferences).
+  - Updated Swagger spec for `DELETE /products/{id}/supplier-products/{offerId}` and `PATCH /inventory/balances/{id}/thresholds`; migrated last 2 auth forgot/reset calls to `authApi`.
+- [x] Backend Jest + Supertest test suite (unit helpers, RBAC, refresh-token rotation & replay detection, cross-tenant isolation, NoSQL injection defense, idempotent movements, CSV import, PO → Delivery → Metrics, Recommendation approval → Draft PO, signed document upload + magic bytes + duplicate SHA-256 + invoice approval).
+
+#### Frontend (`apps/web` — React 19 + Vite + React Router + Tailwind v4 + Recharts)
+- [x] Equal-intent **Light & Dark themes** powered by `<meta name="color-scheme">`, zero-FOUC inline script, `light-dark()` CSS tokens (with `prefers-color-scheme` fallback), native scrollbar/control theming, 2-state quick toggle in top bar, and 3-state selector (`System` / `Light` / `Dark`) in Settings.
+- [x] Accessible UI component library: native `<dialog>` modal with `showModal()`, `closedby="any"` fallback & scroll containment, `@container` responsive semantic `DataTable` with `<caption>` & `scope`, icon+text `StatusBadge`, skip link, keyboard-focus rings, `aria-live` toast notifications, and per-route document titles.
+- [x] Complete pages for Overview (KPIs + 4 Recharts charts + alerts + activity), Inventory (Balances/Alerts/Movements/Sales + Movement & CSV Import modals), Products (Catalog + Match Description & Feedback), Suppliers (Directory + Detail modal + SKU Compare), Procurement (Recommendations Review + POs + Invoices + Deliveries), Documents (Signed Upload + Manual Review/Approve + Download), Forecasting / Price Intelligence / Simulations / AI Assistant (honest pending-AI states + job queueing), Jobs, Notifications, Auth (Login/Register/Forgot/Reset), and Settings (Appearance, Organization, Warehouses, Members, Audit Logs, Account).
+- [x] Frontend Vitest + React Testing Library tests (`8/8`) for theme switching, accessible `DataTable`, `StatusBadge`, currency formatting, `PurchaseOrderDetailModal`, `InvoiceDetailModal`, `LineItemsEditor`, `hydrateLineItems`, and `DocumentReviewModal`.
+
+---
+
+### 🔄 In Progress
+- [ ] Optional polish: upgrade `recharts` (`v2` → `v3`), address npm audit advisories, and add Zod schemas on optional `/recommendations/:id/{approve,reject,defer}` bodies.
+
+---
+
+### ⏳ Remaining (Planned Later Phases from PRD v1.4)
+
+#### Phase B — Queues, Caching & Object Storage
+- [ ] Redis setup + BullMQ queues (`apps/worker`) with separate processors (`document-processing`, `product-matching`, `forecasting`, `price-anomaly-detection`, `supplier-risk`, `procurement-optimization`, `llm-report-generation`, `notifications`, `data-import`, `simulation`, `model-monitoring`).
+- [ ] Transactional outbox dispatcher reading `outboxEvents` and enqueueing BullMQ jobs with idempotency, exponential backoff, and dead-letter handling.
+- [ ] Short-lived Redis caching for dashboard summaries and read-heavy endpoints.
+- [ ] Swap `LocalStorageAdapter` to AWS S3 / MinIO presigned URL adapter.
+- [ ] Email delivery service (password resets, org invites, critical alerts).
+- [ ] Server-Sent Events (SSE) for real-time job progress updates.
+
+#### Phase C — Python AI/ML Services (`ai-services/` — FastAPI + Pydantic + `uv`)
+- [ ] Versioned JSON Schema / OpenAPI contract sync (`Node <-> Python`) and resilient authenticated internal HTTP client (`ai-client` with timeouts, retries, circuit breakers).
+- [ ] **Document AI**: `PyMuPDF` + `PaddleOCR` (with `pytesseract` fallback) + `spaCy`/Transformers/LLM entity extraction with page/region confidence scores.
+- [ ] **Product Matching**: `Sentence Transformers` (`all-MiniLM-L6-v2`) embeddings + MongoDB Vector Search (`$vectorSearch`) or tenant-scoped cosine-similarity fallback.
+- [ ] **Demand Forecasting**: seasonal-naive, moving-average, exponential-smoothing baselines + global `XGBoost` quantile regression (`P10`/`P50`/`P90`) with quantile-crossing checks & time-based backtesting.
+- [ ] **Price Anomaly Detection**: scikit-learn `IsolationForest` + robust IQR/median baselines.
+- [ ] **Supplier Delivery Risk**: `XGBoost` classifier vs calibrated `LogisticRegression` baseline with point-in-time features.
+- [ ] **Procurement Optimization**: Google OR-Tools LP/MIP/CP solver with independent hard-constraint validation & uncertainty-aware safety stock.
+- [ ] **Policy Simulation Engine**: day-by-day no-look-ahead backtest harness (`fixed ROP` / `min-max` vs SupplySense).
+- [ ] **AI Procurement Assistant (Could Tier)**: Python LLM SDK + grounded tenant-scoped RAG tools.
+- [ ] **Model Monitoring & Retraining**: champion/challenger promotion, MongoDB model registry runs, scheduled forecast-vs-actual snapshots.
+- [ ] **Synthetic Data Generator** (`datasets/generator/`): seeded Python generator for model-training & load-test datasets + sample PDFs/invoices.
+
+#### Phase D — Production Hardening, Testing & DevOps
+- [x] Playwright end-to-end suite (`npm run test:e2e`, `e2e/qa-suite.mjs`).
+- [ ] k6 / Locust load tests against Targets (p95 read `< 500ms`, dashboard `< 2s`).
+- [ ] Dockerfiles, `docker-compose.yml` (Redis, MinIO, workers, Python AI services), GitHub Actions CI/CD.
+- [ ] Prometheus/Grafana metrics & OpenTelemetry distributed tracing.
+- [ ] Security audit, automated backup/restore docs, and deployment.
+
+---
+
+## Folder Structure
+
+```text
+Supply Sense/
+├── package.json                  # npm workspaces root & scripts
+├── .nvmrc                        # Node.js 22
+├── .env.example                  # Root reference env variables
+├── README.md                     # This progress tracker & setup guide
+├── docs/
+│   └── architecture.md           # MERN architecture & later BullMQ/AI extension seams
+├── packages/
+│   ├── utils/                    # @supplysense/utils (money, inventory, dates, normalize)
+│   └── contracts/                # @supplysense/contracts (shared Zod schemas, enums, RBAC)
+└── apps/
+    ├── api/                      # @supplysense/api (Express.js, Mongoose, Swagger, Jest)
+    │   ├── scripts/              # seed.js, sync-indexes.js
+    │   ├── src/
+    │   │   ├── config/           # env.js, logger.js, swagger.js
+    │   │   ├── database/         # connection.js + 34 Mongoose models
+    │   │   ├── middleware/       # auth, rbac, validate, sanitize, rateLimit, errors
+    │   │   ├── services/         # storage/ (local adapter), audit, notifications, csvParser
+    │   │   ├── utils/            # AppError, asyncHandler, pagination, tokens, fileValidation
+    │   │   └── modules/          # auth, organizations, users, warehouses, products,
+    │   │                         # suppliers, inventory, procurement, documents, dashboard,
+    │   │                         # forecasts, anomalies, assistant, notifications, audit, jobs
+    │   └── tests/                # Jest + Supertest + mongodb-memory-server replica set
+    └── web/                      # @supplysense/web (React 19, Vite, Tailwind v4, Recharts)
+        └── src/
+            ├── api/              # Fetch client with silent refresh rotation
+            ├── components/       # ui/ (primitives, DataTable, Modal) & layout/ (AppShell)
+            ├── context/          # AuthContext, ThemeContext, ToastContext
+            ├── features/         # Domain feature pages (auth, dashboard, inventory, etc.)
+            ├── hooks/            # useDocumentTitle, useDebounce
+            ├── utils/            # Formatting helpers
+            └── __tests__/        # Vitest + React Testing Library tests
+```
+
+> Note: `apps/worker/`, `ai-services/`, `infrastructure/`, and `datasets/` are intentionally omitted until their respective phases begin.
+
+---
+
+## Local Setup & Running
+
+### Prerequisites
+- **Node.js 22 LTS** (or `>= 20`) and **npm**
+- **MongoDB Atlas** URI (replica set enabled by default for multi-document transactions)
+
+### 1. Install Dependencies
+```bash
+npm install
+```
+
+### 2. Configure Environment
+```bash
+cp apps/api/.env.example apps/api/.env
+```
+Edit `apps/api/.env` and set:
+- `MONGODB_URI` — your MongoDB Atlas connection string
+- `JWT_ACCESS_SECRET` — strong random 32+ char string
+- `STORAGE_SIGNING_SECRET` — strong random 32+ char string
+
+### 3. Sync Indexes & Seed Synthetic Demo Data (Optional)
+```bash
+npm run db:indexes
+npm run seed
+```
+Demo login accounts created by `npm run seed` (password: `Demo@1234`, clearly labeled synthetic data):
+| Role | Email |
+|---|---|
+| Admin | `admin@supplysense.demo` |
+| Procurement Manager | `procurement@supplysense.demo` |
+| Inventory Manager | `inventory@supplysense.demo` |
+| Viewer | `viewer@supplysense.demo` |
+
+### 4. Start API & Frontend Together
+```bash
+npm run dev
+```
+- **Web App:** http://localhost:5173
+- **API Base:** http://localhost:4000/api/v1
+- **Health Check:** http://localhost:4000/api/v1/health
+- **Swagger UI:** http://localhost:4000/api/docs
+
+### 5. Run Tests & Production Build
+```bash
+npm run test:api   # Jest + Supertest against mongodb-memory-server replica set
+npm run test:web   # Vitest + React Testing Library
+npm run build      # Vite production build for apps/web
+```

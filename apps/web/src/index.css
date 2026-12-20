@@ -1,0 +1,422 @@
+@import "tailwindcss";
+
+/*
+ * SupplySense Design System — Equal-intent Light & Dark themes
+ * Driven natively by <meta name="color-scheme"> + light-dark() + fallback media query.
+ */
+:root {
+  --font-sans: "Inter", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+
+  /* Raw Light Tokens */
+  --bg-canvas-light: #f3f6f9;
+  --bg-surface-light: #ffffff;
+  --bg-subtle-light: #eef2f6;
+  --bg-sidebar-light: #0f172a;
+  --text-sidebar-light: #e2e8f0;
+  --border-light: #cbd5e1;
+  --border-subtle-light: #e2e8f0;
+  --text-primary-light: #0f172a;
+  --text-secondary-light: #334155;
+  --text-muted-light: #64748b;
+  --brand-light: #0f766e;
+  --brand-hover-light: #115e59;
+  --brand-text-light: #ffffff;
+  --brand-soft-light: #ccfbf1;
+  --brand-soft-text-light: #115e59;
+  --focus-light: #0f766e;
+
+  --success-bg-light: #ecfdf5;
+  --success-text-light: #047857;
+  --success-border-light: #a7f3d0;
+  --warning-bg-light: #fffbeb;
+  --warning-text-light: #b45309;
+  --warning-border-light: #fde68a;
+  --danger-bg-light: #fef2f2;
+  --danger-text-light: #b91c1c;
+  --danger-border-light: #fecaca;
+  --info-bg-light: #eff6ff;
+  --info-text-light: #1d4ed8;
+  --info-border-light: #bfdbfe;
+  --chart-grid-light: #e2e8f0;
+  --chart-1-light: #0f766e;
+  --chart-2-light: #2563eb;
+  --chart-3-light: #d97706;
+  --chart-4-light: #dc2626;
+  --shadow-card-light: 0 1px 2px rgba(15, 23, 42, 0.05), 0 1px 3px rgba(15, 23, 42, 0.04);
+
+  /* Raw Dark Tokens (crafted independently for deep contrast & low glare) */
+  --bg-canvas-dark: #090f1d;
+  --bg-surface-dark: #111827;
+  --bg-subtle-dark: #1a2335;
+  --bg-sidebar-dark: #060b14;
+  --text-sidebar-dark: #e2e8f0;
+  --border-dark: #334155;
+  --border-subtle-dark: #1f2937;
+  --text-primary-dark: #f1f5f9;
+  --text-secondary-dark: #cbd5e1;
+  --text-muted-dark: #94a3b8;
+  --brand-dark: #2dd4bf;
+  --brand-hover-dark: #5eead4;
+  --brand-text-dark: #042f2e;
+  --brand-soft-dark: rgba(45, 212, 191, 0.14);
+  --brand-soft-text-dark: #5eead4;
+  --focus-dark: #5eead4;
+
+  --success-bg-dark: rgba(16, 185, 129, 0.14);
+  --success-text-dark: #6ee7b7;
+  --success-border-dark: rgba(16, 185, 129, 0.35);
+  --warning-bg-dark: rgba(245, 158, 11, 0.14);
+  --warning-text-dark: #fcd34d;
+  --warning-border-dark: rgba(245, 158, 11, 0.35);
+  --danger-bg-dark: rgba(239, 68, 68, 0.14);
+  --danger-text-dark: #fca5a5;
+  --danger-border-dark: rgba(239, 68, 68, 0.35);
+  --info-bg-dark: rgba(59, 130, 246, 0.14);
+  --info-text-dark: #93c5fd;
+  --info-border-dark: rgba(59, 130, 246, 0.35);
+  --chart-grid-dark: #1f2937;
+  --chart-1-dark: #2dd4bf;
+  --chart-2-dark: #60a5fa;
+  --chart-3-dark: #fbbf24;
+  --chart-4-dark: #f87171;
+  --shadow-card-dark: 0 1px 2px rgba(0, 0, 0, 0.35), 0 0 0 1px rgba(148, 163, 184, 0.08);
+
+  /* Fallback assignments for browsers without light-dark() */
+  --bg-canvas: var(--bg-canvas-light);
+  --bg-surface: var(--bg-surface-light);
+  --bg-subtle: var(--bg-subtle-light);
+  --bg-sidebar: var(--bg-sidebar-light);
+  --text-sidebar: var(--text-sidebar-light);
+  --border: var(--border-light);
+  --border-subtle: var(--border-subtle-light);
+  --text-primary: var(--text-primary-light);
+  --text-secondary: var(--text-secondary-light);
+  --text-muted: var(--text-muted-light);
+  --brand: var(--brand-light);
+  --brand-hover: var(--brand-hover-light);
+  --brand-text: var(--brand-text-light);
+  --brand-soft: var(--brand-soft-light);
+  --brand-soft-text: var(--brand-soft-text-light);
+  --focus-ring: var(--focus-light);
+  --success-bg: var(--success-bg-light);
+  --success-text: var(--success-text-light);
+  --success-border: var(--success-border-light);
+  --warning-bg: var(--warning-bg-light);
+  --warning-text: var(--warning-text-light);
+  --warning-border: var(--warning-border-light);
+  --danger-bg: var(--danger-bg-light);
+  --danger-text: var(--danger-text-light);
+  --danger-border: var(--danger-border-light);
+  --info-bg: var(--info-bg-light);
+  --info-text: var(--info-text-light);
+  --info-border: var(--info-border-light);
+  --chart-grid: var(--chart-grid-light);
+  --chart-1: var(--chart-1-light);
+  --chart-2: var(--chart-2-light);
+  --chart-3: var(--chart-3-light);
+  --chart-4: var(--chart-4-light);
+  --shadow-card: var(--shadow-card-light);
+
+  @media (prefers-color-scheme: dark) {
+    --bg-canvas: var(--bg-canvas-dark);
+    --bg-surface: var(--bg-surface-dark);
+    --bg-subtle: var(--bg-subtle-dark);
+    --bg-sidebar: var(--bg-sidebar-dark);
+    --text-sidebar: var(--text-sidebar-dark);
+    --border: var(--border-dark);
+    --border-subtle: var(--border-subtle-dark);
+    --text-primary: var(--text-primary-dark);
+    --text-secondary: var(--text-secondary-dark);
+    --text-muted: var(--text-muted-dark);
+    --brand: var(--brand-dark);
+    --brand-hover: var(--brand-hover-dark);
+    --brand-text: var(--brand-text-dark);
+    --brand-soft: var(--brand-soft-dark);
+    --brand-soft-text: var(--brand-soft-text-dark);
+    --focus-ring: var(--focus-dark);
+    --success-bg: var(--success-bg-dark);
+    --success-text: var(--success-text-dark);
+    --success-border: var(--success-border-dark);
+    --warning-bg: var(--warning-bg-dark);
+    --warning-text: var(--warning-text-dark);
+    --warning-border: var(--warning-border-dark);
+    --danger-bg: var(--danger-bg-dark);
+    --danger-text: var(--danger-text-dark);
+    --danger-border: var(--danger-border-dark);
+    --info-bg: var(--info-bg-dark);
+    --info-text: var(--info-text-dark);
+    --info-border: var(--info-border-dark);
+    --chart-grid: var(--chart-grid-dark);
+    --chart-1: var(--chart-1-dark);
+    --chart-2: var(--chart-2-dark);
+    --chart-3: var(--chart-3-dark);
+    --chart-4: var(--chart-4-dark);
+    --shadow-card: var(--shadow-card-dark);
+  }
+
+  /* Dynamic light-dark() tokens driven by computed color-scheme */
+  @supports (color: light-dark(white, black)) {
+    --bg-canvas: light-dark(var(--bg-canvas-light), var(--bg-canvas-dark));
+    --bg-surface: light-dark(var(--bg-surface-light), var(--bg-surface-dark));
+    --bg-subtle: light-dark(var(--bg-subtle-light), var(--bg-subtle-dark));
+    --bg-sidebar: light-dark(var(--bg-sidebar-light), var(--bg-sidebar-dark));
+    --text-sidebar: light-dark(var(--text-sidebar-light), var(--text-sidebar-dark));
+    --border: light-dark(var(--border-light), var(--border-dark));
+    --border-subtle: light-dark(var(--border-subtle-light), var(--border-subtle-dark));
+    --text-primary: light-dark(var(--text-primary-light), var(--text-primary-dark));
+    --text-secondary: light-dark(var(--text-secondary-light), var(--text-secondary-dark));
+    --text-muted: light-dark(var(--text-muted-light), var(--text-muted-dark));
+    --brand: light-dark(var(--brand-light), var(--brand-dark));
+    --brand-hover: light-dark(var(--brand-hover-light), var(--brand-hover-dark));
+    --brand-text: light-dark(var(--brand-text-light), var(--brand-text-dark));
+    --brand-soft: light-dark(var(--brand-soft-light), var(--brand-soft-dark));
+    --brand-soft-text: light-dark(var(--brand-soft-text-light), var(--brand-soft-text-dark));
+    --focus-ring: light-dark(var(--focus-light), var(--focus-dark));
+    --success-bg: light-dark(var(--success-bg-light), var(--success-bg-dark));
+    --success-text: light-dark(var(--success-text-light), var(--success-text-dark));
+    --success-border: light-dark(var(--success-border-light), var(--success-border-dark));
+    --warning-bg: light-dark(var(--warning-bg-light), var(--warning-bg-dark));
+    --warning-text: light-dark(var(--warning-text-light), var(--warning-text-dark));
+    --warning-border: light-dark(var(--warning-border-light), var(--warning-border-dark));
+    --danger-bg: light-dark(var(--danger-bg-light), var(--danger-bg-dark));
+    --danger-text: light-dark(var(--danger-text-light), var(--danger-text-dark));
+    --danger-border: light-dark(var(--danger-border-light), var(--danger-border-dark));
+    --info-bg: light-dark(var(--info-bg-light), var(--info-bg-dark));
+    --info-text: light-dark(var(--info-text-light), var(--info-text-dark));
+    --info-border: light-dark(var(--info-border-light), var(--info-border-dark));
+    --chart-grid: light-dark(var(--chart-grid-light), var(--chart-grid-dark));
+    --chart-1: light-dark(var(--chart-1-light), var(--chart-1-dark));
+    --chart-2: light-dark(var(--chart-2-light), var(--chart-2-dark));
+    --chart-3: light-dark(var(--chart-3-light), var(--chart-3-dark));
+    --chart-4: light-dark(var(--chart-4-light), var(--chart-4-dark));
+  }
+
+  color-scheme: light dark;
+  accent-color: var(--brand);
+  scrollbar-color: var(--border) var(--bg-canvas);
+
+  &:has(> head > meta[name="color-scheme"][content="dark"]) {
+    color-scheme: dark;
+    --shadow-card: var(--shadow-card-dark);
+  }
+  &:has(> head > meta[name="color-scheme"][content="light"]) {
+    color-scheme: light;
+    --shadow-card: var(--shadow-card-light);
+  }
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  font-family: var(--font-sans);
+  background-color: var(--bg-canvas);
+  color: var(--text-primary);
+  line-height: 1.5;
+  -webkit-font-smoothing: antialiased;
+}
+
+.font-mono-data {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Visually hidden utility (preserves AT semantics & supports skip-link focus reveal) */
+.visually-hidden:where(:not(:focus-within, :active)) {
+  position: absolute !important;
+  clip-path: inset(50%) !important;
+  overflow: hidden !important;
+  width: 1px !important;
+  height: 1px !important;
+  margin: -1px !important;
+  padding: 0 !important;
+  border: 0 !important;
+  white-space: nowrap !important;
+}
+
+.skip-link:focus-visible {
+  position: fixed;
+  top: 0.75rem;
+  left: 0.75rem;
+  z-index: 100;
+  padding: 0.625rem 1rem;
+  background: var(--brand);
+  color: var(--brand-text);
+  font-weight: 600;
+  border-radius: 0.5rem;
+  text-decoration: none;
+}
+
+/* Accessible high-contrast focus indicator */
+:where(a:any-link, button, input, select, textarea, [tabindex]):focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+
+/* Form validation only after interaction */
+input:user-invalid,
+select:user-invalid,
+textarea:user-invalid {
+  border-color: var(--danger-text);
+}
+
+/* Native <dialog> modal scroll containment & styling */
+dialog.ss-dialog {
+  margin: auto;
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: 0.875rem;
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  max-inline-size: min(94vw, 44rem);
+  inline-size: 100%;
+  max-block-size: min(90vh, 52rem);
+  box-shadow: 0 24px 48px rgba(0, 0, 0, 0.28);
+}
+
+dialog.ss-dialog[open] {
+  display: flex;
+  flex-direction: column;
+}
+
+dialog.ss-dialog.ss-dialog-lg {
+  max-inline-size: min(95vw, 60rem);
+}
+
+dialog.ss-dialog:modal {
+  overscroll-behavior: contain;
+}
+
+dialog.ss-dialog::backdrop {
+  background: rgba(9, 15, 29, 0.6);
+  backdrop-filter: blur(2px);
+  overflow: hidden;
+  overscroll-behavior: contain;
+}
+
+/* Responsive container-query data tables */
+.ss-table-wrapper {
+  overflow: auto;
+  max-inline-size: 100%;
+  container-type: inline-size;
+  border-radius: 0.75rem;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+}
+
+.ss-table {
+  width: 100%;
+  border-collapse: separate;
+  border-spacing: 0;
+  font-size: 0.875rem;
+}
+
+.ss-table thead {
+  position: sticky;
+  inset-block-start: 0;
+  z-index: 2;
+  background: var(--bg-subtle);
+}
+
+.ss-table th {
+  padding: 0.75rem 1rem;
+  text-align: start;
+  font-weight: 600;
+  font-size: 0.75rem;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+  border-block-end: 1px solid var(--border-subtle);
+  white-space: nowrap;
+}
+
+.ss-table td {
+  padding: 0.8125rem 1rem;
+  border-block-end: 1px solid var(--border-subtle);
+  color: var(--text-primary);
+  vertical-align: middle;
+}
+
+.ss-table tbody th[scope="row"] {
+  font-weight: 500;
+  color: var(--text-primary);
+  text-transform: none;
+  letter-spacing: 0;
+  font-size: 0.875rem;
+  background: var(--bg-surface);
+  border-block-end: 1px solid var(--border-subtle);
+}
+
+.ss-table tbody tr:last-child td,
+.ss-table tbody tr:last-child th {
+  border-block-end: 0;
+}
+
+.ss-table tbody tr:hover td,
+.ss-table tbody tr:hover th[scope="row"] {
+  background: var(--bg-subtle);
+}
+
+@container (width < 640px) {
+  .ss-table-responsive thead {
+    display: none;
+  }
+  .ss-table-responsive,
+  .ss-table-responsive tbody,
+  .ss-table-responsive tr,
+  .ss-table-responsive th,
+  .ss-table-responsive td {
+    display: block;
+    width: 100%;
+  }
+  .ss-table-responsive tbody tr {
+    border-block-end: 2px solid var(--border-subtle);
+    padding: 0.5rem 0;
+  }
+  .ss-table-responsive tbody th[scope="row"],
+  .ss-table-responsive tbody td {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 1rem;
+    padding: 0.4rem 1rem;
+    border: 0;
+    text-align: end;
+  }
+  .ss-table-responsive tbody td::before {
+    content: attr(data-label);
+    font-weight: 600;
+    font-size: 0.75rem;
+    color: var(--text-muted);
+    text-transform: uppercase;
+    text-align: start;
+  }
+}
+
+/* Forced colors high contrast support */
+@media (forced-colors: active) {
+  .ss-card,
+  .ss-table-wrapper,
+  dialog.ss-dialog {
+    border: 1px solid CanvasText;
+  }
+}
+
+/* Surface utility classes */
+.ss-card {
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  border-radius: 0.875rem;
+  box-shadow: var(--shadow-card);
+}

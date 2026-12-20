@@ -1,0 +1,360 @@
+import express from 'express';
+import {
+  generateRecommendationsSchema,
+  modifyRecommendationSchema,
+  objectIdSchema,
+  paginationQuerySchema,
+  PERMISSIONS,
+  recommendationDecisionSchema,
+} from '@supplysense/contracts';
+import { withTransaction } from '../../database/connection.js';
+import {
+  ProcurementRecommendation,
+  RecommendationApproval,
+  Supplier,
+  SupplierProduct,
+} from '../../database/models/index.js';
+import { authenticate } from '../../middleware/auth.js';
+import { requirePermission } from '../../middleware/rbac.js';
+import { validate } from '../../middleware/validate.js';
+import { recordAuditLog } from '../../services/audit.service.js';
+import { createNotification } from '../../services/notification.service.js';
+import { badRequest, notFound } from '../../utils/AppError.js';
+import { asyncHandler } from '../../utils/asyncHandler.js';
+import { buildPaginatedResponse } from '../../utils/pagination.js';
+import {
+  createDraftPoFromRecommendation,
+  ensureSupplierExists,
+  generateRuleBasedRecommendations,
+} from './procurement.service.js';
+
+const router = express.Router();
+router.use(authenticate);
+
+router.get(
+  '/',
+  requirePermission(PERMISSIONS.RECOMMENDATIONS_READ),
+  validate(paginationQuerySchema, 'query'),
+  asyncHandler(async (req, res) => {
+    const { page, limit } = req.query;
+    const filter = { organizationId: req.tenant.organizationId };
+    if (req.query.status) filter.status = String(req.query.status);
+
+    const [items, total] = await Promise.all([
+      ProcurementRecommendation.find(filter)
+        .populate('productId', 'sku canonicalName baseUnit')
+        .populate('warehouseId', 'name code')
+        .populate('supplierId', 'name code quotedLeadTimeDays')
+        .sort({ createdAt: -1 })
+        .skip((page - 1) * limit)
+        .limit(limit)
+        .lean(),
+      ProcurementRecommendation.countDocuments(filter),
+    ]);
+
+    return res.json(
+      buildPaginatedResponse({
+        items: items.map((r) => ({
+          ...r,
+          id: String(r._id),
+          product: r.productId ? { ...r.productId, id: String(r.productId._id) } : null,
+          warehouse: r.warehouseId ? { ...r.warehouseId, id: String(r.warehouseId._id) } : null,
+          supplier: r.supplierId ? { ...r.supplierId, id: String(r.supplierId._id) } : null,
+        })),
+        total,
+        page,
+        limit,
+      }),
+    );
+  }),
+);
+
+router.post(
+  '/generate',
+  requirePermission(PERMISSIONS.RECOMMENDATIONS_GENERATE),
+  validate(generateRecommendationsSchema),
+  asyncHandler(async (req, res) => {
+    const created = await generateRuleBasedRecommendations({
+      organizationId: req.tenant.organizationId,
+      warehouseId: req.body.warehouseId || null,
+      lookbackDays: req.body.lookbackDays,
+      horizonDays: req.body.horizonDays,
+    });
+
+    if (created.length > 0) {
+      await createNotification({
+        organizationId: req.tenant.organizationId,
+        type: 'recommendation_pending',
+        severity: 'info',
+        title: `${created.length} New Purchase Recommendation(s)`,
+        message: 'Rule-based reorder drafts are awaiting human review and approval.',
+        link: '/procurement',
+        dedupeKey: `pending_recs:${new Date().toISOString().slice(0, 10)}`,
+      });
+    }
+
+    return res.status(201).json({
+      generatedCount: created.length,
+      source: 'rule_based_mern',
+      note: 'Deterministic reorder-point logic used during MERN phase. Google OR-Tools optimization + ML demand quantiles plug in during the Python AI phase.',
+      items: created.map((r) => ({ ...r, id: String(r._id) })),
+    });
+  }),
+);
+
+router.get(
+  '/:id',
+  requirePermission(PERMISSIONS.RECOMMENDATIONS_READ),
+  asyncHandler(async (req, res) => {
+    if (!objectIdSchema.safeParse(req.params.id).success) throw badRequest('Invalid recommendation ID');
+    const rec = await ProcurementRecommendation.findOne({
+      _id: req.params.id,
+      organizationId: req.tenant.organizationId,
+    })
+      .populate('productId', 'sku canonicalName baseUnit category')
+      .populate('warehouseId', 'name code location')
+      .populate('supplierId', 'name code email quotedLeadTimeDays')
+      .lean();
+    if (!rec) throw notFound('Recommendation not found');
+
+    const [approvals, alternativeOffers] = await Promise.all([
+      RecommendationApproval.find({
+        organizationId: req.tenant.organizationId,
+        recommendationId: rec._id,
+      })
+        .populate('userId', 'name email')
+        .sort({ createdAt: -1 })
+        .lean(),
+      SupplierProduct.find({
+        organizationId: req.tenant.organizationId,
+        productId: rec.productId?._id,
+      })
+        .populate('supplierId', 'name code quotedLeadTimeDays')
+        .lean(),
+    ]);
+
+    return res.json({
+      recommendation: {
+        ...rec,
+        id: String(rec._id),
+        product: rec.productId ? { ...rec.productId, id: String(rec.productId._id) } : null,
+        warehouse: rec.warehouseId ? { ...rec.warehouseId, id: String(rec.warehouseId._id) } : null,
+        supplier: rec.supplierId ? { ...rec.supplierId, id: String(rec.supplierId._id) } : null,
+      },
+      approvals: approvals.map((a) => ({
+        ...a,
+        id: String(a._id),
+        user: a.userId ? { name: a.userId.name, email: a.userId.email } : null,
+      })),
+      alternativeOffers: alternativeOffers.map((o) => ({
+        ...o,
+        id: String(o._id),
+        supplier: o.supplierId ? { ...o.supplierId, id: String(o.supplierId._id) } : null,
+      })),
+    });
+  }),
+);
+
+router.patch(
+  '/:id',
+  requirePermission(PERMISSIONS.RECOMMENDATIONS_APPROVE),
+  validate(modifyRecommendationSchema),
+  asyncHandler(async (req, res) => {
+    if (!objectIdSchema.safeParse(req.params.id).success) throw badRequest('Invalid recommendation ID');
+
+    const updated = await withTransaction(async (session) => {
+      const rec = await ProcurementRecommendation.findOne({
+        _id: req.params.id,
+        organizationId: req.tenant.organizationId,
+      }).session(session);
+      if (!rec) throw notFound('Recommendation not found');
+      if (rec.status === 'approved' || rec.status === 'rejected') {
+        throw badRequest('Cannot modify a finalized recommendation', 'FINALIZED_RECOMMENDATION');
+      }
+
+      const previousValues = {
+        recommendedQuantity: rec.recommendedQuantity,
+        supplierId: String(rec.supplierId),
+        estimatedCostMinor: rec.estimatedCostMinor,
+      };
+
+      if (req.body.supplierId) {
+        await ensureSupplierExists(req.tenant.organizationId, req.body.supplierId, session);
+        rec.supplierId = req.body.supplierId;
+      }
+      if (req.body.recommendedQuantity) {
+        rec.recommendedQuantity = req.body.recommendedQuantity;
+      }
+      if (req.body.recommendedOrderDate) {
+        rec.recommendedOrderDate = new Date(req.body.recommendedOrderDate);
+      }
+
+      const offer = await SupplierProduct.findOne({
+        organizationId: req.tenant.organizationId,
+        supplierId: rec.supplierId,
+        productId: rec.productId,
+      })
+        .session(session)
+        .lean();
+      if (offer) {
+        rec.estimatedCostMinor = Math.round(
+          rec.recommendedQuantity * offer.normalizedUnitPriceMinor,
+        );
+      }
+
+      rec.status = 'modified';
+      await rec.save({ session });
+
+      await RecommendationApproval.create(
+        [
+          {
+            organizationId: req.tenant.organizationId,
+            recommendationId: rec._id,
+            userId: req.user.id,
+            decision: 'modified',
+            previousValues,
+            newValues: {
+              recommendedQuantity: rec.recommendedQuantity,
+              supplierId: String(rec.supplierId),
+              estimatedCostMinor: rec.estimatedCostMinor,
+            },
+            comments: req.body.comments || 'Modified draft parameters',
+          },
+        ],
+        { session },
+      );
+
+      await recordAuditLog(
+        {
+          organizationId: req.tenant.organizationId,
+          userId: req.user.id,
+          entityType: 'recommendation',
+          entityId: String(rec._id),
+          action: 'recommendation_modified',
+          beforeState: previousValues,
+          afterState: {
+            recommendedQuantity: rec.recommendedQuantity,
+            supplierId: String(rec.supplierId),
+          },
+          correlationId: req.correlationId,
+        },
+        session,
+      );
+
+      return rec;
+    });
+
+    return res.json({ recommendation: { ...updated.toObject(), id: String(updated._id) } });
+  }),
+);
+
+async function handleDecision(req, res, forcedDecision) {
+  if (!objectIdSchema.safeParse(req.params.id).success) throw badRequest('Invalid recommendation ID');
+  const comments = String(req.body?.comments || '');
+  const createDraftPurchaseOrder = Boolean(req.body?.createDraftPurchaseOrder);
+
+  const result = await withTransaction(async (session) => {
+    const rec = await ProcurementRecommendation.findOne({
+      _id: req.params.id,
+      organizationId: req.tenant.organizationId,
+    }).session(session);
+    if (!rec) throw notFound('Recommendation not found');
+    if (rec.status === 'approved' || rec.status === 'rejected') {
+      throw badRequest(`Recommendation is already ${rec.status}`, 'ALREADY_FINALIZED');
+    }
+
+    const beforeStatus = rec.status;
+    rec.status = forcedDecision;
+
+    let draftPo = null;
+    if (forcedDecision === 'approved' && createDraftPurchaseOrder) {
+      const supplier = await Supplier.findOne({
+        _id: rec.supplierId,
+        organizationId: req.tenant.organizationId,
+      })
+        .session(session)
+        .lean();
+      if (supplier) {
+        draftPo = await createDraftPoFromRecommendation(
+          {
+            organizationId: req.tenant.organizationId,
+            recommendation: rec,
+            supplier,
+            userId: req.user.id,
+          },
+          session,
+        );
+        rec.createdPurchaseOrderId = draftPo._id;
+      }
+    }
+
+    await rec.save({ session });
+
+    const [approval] = await RecommendationApproval.create(
+      [
+        {
+          organizationId: req.tenant.organizationId,
+          recommendationId: rec._id,
+          userId: req.user.id,
+          decision: forcedDecision,
+          previousValues: { status: beforeStatus },
+          newValues: { status: forcedDecision, createdPurchaseOrderId: draftPo?._id ?? null },
+          comments,
+        },
+      ],
+      { session },
+    );
+
+    await recordAuditLog(
+      {
+        organizationId: req.tenant.organizationId,
+        userId: req.user.id,
+        entityType: 'recommendation',
+        entityId: String(rec._id),
+        action: `recommendation_${forcedDecision}`,
+        beforeState: { status: beforeStatus },
+        afterState: { status: forcedDecision, draftPoId: draftPo ? String(draftPo._id) : null },
+        correlationId: req.correlationId,
+      },
+      session,
+    );
+
+    return { rec, approval, draftPo };
+  });
+
+  return res.json({
+    recommendation: { ...result.rec.toObject(), id: String(result.rec._id) },
+    approval: { ...result.approval.toObject(), id: String(result.approval._id) },
+    ...(result.draftPo
+      ? { draftPurchaseOrder: { ...result.draftPo.toObject(), id: String(result.draftPo._id) } }
+      : {}),
+  });
+}
+
+router.post(
+  '/:id/approve',
+  requirePermission(PERMISSIONS.RECOMMENDATIONS_APPROVE),
+  asyncHandler((req, res) => handleDecision(req, res, 'approved')),
+);
+
+router.post(
+  '/:id/reject',
+  requirePermission(PERMISSIONS.RECOMMENDATIONS_APPROVE),
+  asyncHandler((req, res) => handleDecision(req, res, 'rejected')),
+);
+
+router.post(
+  '/:id/defer',
+  requirePermission(PERMISSIONS.RECOMMENDATIONS_APPROVE),
+  asyncHandler((req, res) => handleDecision(req, res, 'deferred')),
+);
+
+// Keep schema import referenced cleanly for generic decision endpoint
+router.post(
+  '/:id/decision',
+  requirePermission(PERMISSIONS.RECOMMENDATIONS_APPROVE),
+  validate(recommendationDecisionSchema),
+  asyncHandler((req, res) => handleDecision(req, res, req.body.decision)),
+);
+
+export default router;

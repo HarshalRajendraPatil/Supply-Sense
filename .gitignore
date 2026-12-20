@@ -1,0 +1,16 @@
+node_modules/
+dist/
+build/
+coverage/
+.env
+.env.local
+.env.*.local
+apps/api/.env
+apps/web/.env
+apps/api/storage/
+storage/
+e2e/artifacts/
+*.log
+.DS_Store
+.vscode/
+.idea/

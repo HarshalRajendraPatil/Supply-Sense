@@ -1,0 +1,326 @@
+import crypto from 'node:crypto';
+import bcrypt from 'bcryptjs';
+import { getPermissionsForRole } from '@supplysense/contracts';
+import { normalizeEmail } from '@supplysense/utils';
+import { env } from '../../config/env.js';
+import { withTransaction } from '../../database/connection.js';
+import {
+  Organization,
+  OrganizationMember,
+  PasswordResetToken,
+  RefreshToken,
+  User,
+  Warehouse,
+} from '../../database/models/index.js';
+import { recordAuditLog } from '../../services/audit.service.js';
+import { badRequest, conflict, unauthorized } from '../../utils/AppError.js';
+import { toPublicOrganization, toPublicUser } from '../../utils/serialize.js';
+import {
+  generateOpaqueToken,
+  sha256Hex,
+  signAccessToken,
+} from '../../utils/tokens.js';
+
+function formatAuthPayload({ accessToken, user, org, role }) {
+  return {
+    ...(accessToken ? { accessToken } : {}),
+    user: toPublicUser(user),
+    organization: toPublicOrganization(org),
+    role,
+    permissions: getPermissionsForRole(role),
+  };
+}
+
+export async function createSessionTokens({
+  user,
+  organizationId,
+  role,
+  familyId = null,
+  userAgent = '',
+  ipAddress = '',
+}) {
+  const accessToken = signAccessToken({
+    userId: String(user._id),
+    organizationId: String(organizationId),
+    role,
+    email: user.email,
+  });
+
+  const rawRefreshToken = generateOpaqueToken(48);
+  const refreshHash = sha256Hex(rawRefreshToken);
+  const expiresAt = new Date(Date.now() + env.REFRESH_TOKEN_TTL_DAYS * 24 * 60 * 60 * 1000);
+
+  await RefreshToken.create({
+    userId: user._id,
+    organizationId,
+    familyId: familyId || crypto.randomUUID(),
+    tokenHash: refreshHash,
+    expiresAt,
+    userAgent: String(userAgent).slice(0, 240),
+    ipAddress: String(ipAddress).slice(0, 80),
+  });
+
+  return { accessToken, rawRefreshToken, refreshHash };
+}
+
+export async function registerOrganization({
+  name,
+  email: rawEmail,
+  password,
+  organizationName,
+  defaultCurrency,
+  timezone,
+  meta = {},
+}) {
+  const email = normalizeEmail(rawEmail);
+  const existing = await User.findOne({ email }).lean();
+  if (existing) {
+    throw conflict('An account with this email already exists', 'EMAIL_EXISTS');
+  }
+
+  const passwordHash = await bcrypt.hash(password, 12);
+
+  const { user, org, membership } = await withTransaction(async (session) => {
+    const [createdOrg] = await Organization.create(
+      [{ name: organizationName, defaultCurrency, timezone }],
+      { session },
+    );
+
+    const [createdUser] = await User.create(
+      [{ name, email, passwordHash, status: 'active', lastLoginAt: new Date() }],
+      { session },
+    );
+
+    const [createdMember] = await OrganizationMember.create(
+      [{ organizationId: createdOrg._id, userId: createdUser._id, role: 'admin', status: 'active' }],
+      { session },
+    );
+
+    await Warehouse.create(
+      [
+        {
+          organizationId: createdOrg._id,
+          name: 'Main Warehouse',
+          code: 'MAIN-01',
+          location: 'Primary Facility',
+          isDefault: true,
+        },
+      ],
+      { session },
+    );
+
+    await recordAuditLog(
+      {
+        organizationId: createdOrg._id,
+        userId: createdUser._id,
+        entityType: 'organization',
+        entityId: String(createdOrg._id),
+        action: 'organization_registered',
+        afterState: { name: createdOrg.name, defaultCurrency: createdOrg.defaultCurrency },
+        correlationId: meta.correlationId || '',
+      },
+      session,
+    );
+
+    return { user: createdUser, org: createdOrg, membership: createdMember };
+  });
+
+  const tokens = await createSessionTokens({
+    user,
+    organizationId: org._id,
+    role: membership.role,
+    userAgent: meta.userAgent,
+    ipAddress: meta.ipAddress,
+  });
+
+  return {
+    rawRefreshToken: tokens.rawRefreshToken,
+    payload: formatAuthPayload({
+      accessToken: tokens.accessToken,
+      user,
+      org,
+      role: membership.role,
+    }),
+  };
+}
+
+export async function loginWithPassword({ email: rawEmail, password, meta = {} }) {
+  const email = normalizeEmail(rawEmail);
+  const user = await User.findOne({ email }).select('+passwordHash');
+  if (!user || user.status !== 'active') {
+    throw unauthorized('Invalid email or password', 'INVALID_CREDENTIALS');
+  }
+
+  const passwordMatches = await bcrypt.compare(password, user.passwordHash);
+  if (!passwordMatches) {
+    throw unauthorized('Invalid email or password', 'INVALID_CREDENTIALS');
+  }
+
+  const membership = await OrganizationMember.findOne({ userId: user._id, status: 'active' })
+    .sort({ createdAt: 1 })
+    .lean();
+  if (!membership) {
+    throw unauthorized('No active organization membership found', 'NO_MEMBERSHIP');
+  }
+
+  const org = await Organization.findById(membership.organizationId).lean();
+  if (!org) {
+    throw unauthorized('Organization not found', 'NO_ORGANIZATION');
+  }
+
+  user.lastLoginAt = new Date();
+  await user.save();
+
+  const tokens = await createSessionTokens({
+    user,
+    organizationId: org._id,
+    role: membership.role,
+    userAgent: meta.userAgent,
+    ipAddress: meta.ipAddress,
+  });
+
+  return {
+    rawRefreshToken: tokens.rawRefreshToken,
+    payload: formatAuthPayload({
+      accessToken: tokens.accessToken,
+      user,
+      org,
+      role: membership.role,
+    }),
+  };
+}
+
+export async function rotateRefreshToken({ rawRefreshToken, meta = {} }) {
+  if (!rawRefreshToken) {
+    throw unauthorized('Refresh token missing', 'MISSING_REFRESH_TOKEN');
+  }
+
+  const tokenHash = sha256Hex(rawRefreshToken);
+  const stored = await RefreshToken.findOne({ tokenHash });
+  if (!stored) {
+    throw unauthorized('Invalid refresh token', 'INVALID_REFRESH_TOKEN');
+  }
+
+  // Reuse detection: revoke entire family if a previously rotated token is replayed.
+  if (stored.revokedAt) {
+    await RefreshToken.updateMany(
+      { familyId: stored.familyId, revokedAt: null },
+      { $set: { revokedAt: new Date() } },
+    );
+    const err = unauthorized('Refresh token reuse detected. Please log in again.', 'TOKEN_REUSED');
+    err.clearRefreshCookie = true;
+    throw err;
+  }
+
+  if (stored.expiresAt.getTime() < Date.now()) {
+    throw unauthorized('Refresh token expired', 'REFRESH_EXPIRED');
+  }
+
+  const [user, membership, org] = await Promise.all([
+    User.findById(stored.userId).lean(),
+    OrganizationMember.findOne({
+      userId: stored.userId,
+      organizationId: stored.organizationId,
+      status: 'active',
+    }).lean(),
+    Organization.findById(stored.organizationId).lean(),
+  ]);
+
+  if (!user || user.status !== 'active' || !membership || !org) {
+    throw unauthorized('Account or organization membership is no longer active', 'INVALID_SESSION');
+  }
+
+  const nextTokens = await createSessionTokens({
+    user,
+    organizationId: org._id,
+    role: membership.role,
+    familyId: stored.familyId,
+    userAgent: meta.userAgent,
+    ipAddress: meta.ipAddress,
+  });
+
+  stored.revokedAt = new Date();
+  stored.replacedByHash = nextTokens.refreshHash;
+  await stored.save();
+
+  return {
+    rawRefreshToken: nextTokens.rawRefreshToken,
+    payload: formatAuthPayload({
+      accessToken: nextTokens.accessToken,
+      user,
+      org,
+      role: membership.role,
+    }),
+  };
+}
+
+export async function revokeRefreshToken(rawRefreshToken) {
+  if (!rawRefreshToken) return;
+  await RefreshToken.updateOne(
+    { tokenHash: sha256Hex(rawRefreshToken), revokedAt: null },
+    { $set: { revokedAt: new Date() } },
+  );
+}
+
+export async function getCurrentSessionProfile({ user, organizationId, role }) {
+  const org = await Organization.findById(organizationId).lean();
+  return {
+    user,
+    organization: org ? toPublicOrganization(org) : null,
+    role,
+    permissions: getPermissionsForRole(role),
+  };
+}
+
+export async function createPasswordResetRequest(rawEmail) {
+  const email = normalizeEmail(rawEmail);
+  const user = await User.findOne({ email }).lean();
+
+  let devResetToken = null;
+  if (user && user.status === 'active') {
+    const rawToken = generateOpaqueToken(32);
+    await PasswordResetToken.create({
+      userId: user._id,
+      tokenHash: sha256Hex(rawToken),
+      expiresAt: new Date(Date.now() + 60 * 60 * 1000),
+    });
+    if (env.allowDevResetToken) {
+      devResetToken = rawToken;
+    }
+  }
+
+  return {
+    message: 'If an active account matches that email, a password reset link has been prepared.',
+    ...(devResetToken
+      ? {
+          devResetToken,
+          devNote:
+            'Returned only in non-production because email delivery is deferred to a later phase.',
+        }
+      : {}),
+  };
+}
+
+export async function resetUserPassword({ token, newPassword }) {
+  const resetDoc = await PasswordResetToken.findOne({
+    tokenHash: sha256Hex(token),
+    usedAt: null,
+  });
+  if (!resetDoc || resetDoc.expiresAt.getTime() < Date.now()) {
+    throw badRequest('Invalid or expired password reset token', 'INVALID_RESET_TOKEN');
+  }
+
+  const passwordHash = await bcrypt.hash(newPassword, 12);
+  await withTransaction(async (session) => {
+    await User.updateOne({ _id: resetDoc.userId }, { $set: { passwordHash } }, { session });
+    resetDoc.usedAt = new Date();
+    await resetDoc.save({ session });
+    await RefreshToken.updateMany(
+      { userId: resetDoc.userId, revokedAt: null },
+      { $set: { revokedAt: new Date() } },
+      { session },
+    );
+  });
+
+  return { message: 'Password has been reset successfully. Please sign in.' };
+}

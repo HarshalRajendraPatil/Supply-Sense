@@ -1,0 +1,204 @@
+import express from 'express';
+import {
+  createInvoiceSchema,
+  objectIdSchema,
+  paginationQuerySchema,
+  PERMISSIONS,
+  updateInvoiceApprovalSchema,
+} from '@supplysense/contracts';
+import { escapeRegExp, normalizeDocumentIdentifier } from '@supplysense/utils';
+import { Invoice, PurchaseOrder, Supplier } from '../../database/models/index.js';
+import { authenticate } from '../../middleware/auth.js';
+import { requirePermission } from '../../middleware/rbac.js';
+import { validate } from '../../middleware/validate.js';
+import { recordAuditLog } from '../../services/audit.service.js';
+import { badRequest, conflict, notFound } from '../../utils/AppError.js';
+import { asyncHandler } from '../../utils/asyncHandler.js';
+import { buildPaginatedResponse } from '../../utils/pagination.js';
+import { computeLineItemsTotals } from './procurement.service.js';
+
+const router = express.Router();
+router.use(authenticate);
+
+router.get(
+  '/',
+  requirePermission(PERMISSIONS.PROCUREMENT_READ),
+  validate(paginationQuerySchema, 'query'),
+  asyncHandler(async (req, res) => {
+    const { page, limit, search } = req.query;
+    const filter = { organizationId: req.tenant.organizationId };
+    if (req.query.approvalStatus) filter.approvalStatus = String(req.query.approvalStatus);
+    if (req.query.supplierId && objectIdSchema.safeParse(req.query.supplierId).success) {
+      filter.supplierId = req.query.supplierId;
+    }
+    if (search) {
+      filter.invoiceNumber = new RegExp(escapeRegExp(search), 'i');
+    }
+
+    const [items, total] = await Promise.all([
+      Invoice.find(filter)
+        .populate('supplierId', 'name code')
+        .populate('purchaseOrderId', 'orderNumber')
+        .sort({ invoiceDate: -1, createdAt: -1 })
+        .skip((page - 1) * limit)
+        .limit(limit)
+        .lean(),
+      Invoice.countDocuments(filter),
+    ]);
+
+    return res.json(
+      buildPaginatedResponse({
+        items: items.map((inv) => ({
+          ...inv,
+          id: String(inv._id),
+          supplier: inv.supplierId ? { ...inv.supplierId, id: String(inv.supplierId._id) } : null,
+          purchaseOrder: inv.purchaseOrderId
+            ? { ...inv.purchaseOrderId, id: String(inv.purchaseOrderId._id) }
+            : null,
+        })),
+        total,
+        page,
+        limit,
+      }),
+    );
+  }),
+);
+
+router.post(
+  '/',
+  requirePermission(PERMISSIONS.PROCUREMENT_WRITE),
+  validate(createInvoiceSchema),
+  asyncHandler(async (req, res) => {
+    const supplier = await Supplier.findOne({
+      _id: req.body.supplierId,
+      organizationId: req.tenant.organizationId,
+    }).lean();
+    if (!supplier) throw notFound('Supplier not found in organization');
+
+    if (req.body.purchaseOrderId) {
+      const po = await PurchaseOrder.findOne({
+        _id: req.body.purchaseOrderId,
+        organizationId: req.tenant.organizationId,
+      }).lean();
+      if (!po) throw notFound('Purchase order not found in organization');
+    }
+
+    const normalizedInvoiceNumber = normalizeDocumentIdentifier(req.body.invoiceNumber);
+    const existing = await Invoice.findOne({
+      organizationId: req.tenant.organizationId,
+      supplierId: supplier._id,
+      normalizedInvoiceNumber,
+    }).lean();
+    if (existing) {
+      throw conflict(
+        `Invoice "${req.body.invoiceNumber}" already exists for supplier "${supplier.name}"`,
+        'DUPLICATE_INVOICE',
+        { existingInvoiceId: String(existing._id) },
+      );
+    }
+
+    const totals = computeLineItemsTotals(req.body.lineItems);
+    const invoice = await Invoice.create({
+      organizationId: req.tenant.organizationId,
+      supplierId: supplier._id,
+      purchaseOrderId: req.body.purchaseOrderId || null,
+      documentId: req.body.documentId || null,
+      invoiceNumber: req.body.invoiceNumber,
+      normalizedInvoiceNumber,
+      invoiceDate: new Date(req.body.invoiceDate),
+      paymentTerms: req.body.paymentTerms,
+      supplierTaxId: req.body.supplierTaxId,
+      currency: req.body.currency,
+      lineItems: totals.lineItems,
+      subtotalMinor: totals.subtotalMinor,
+      taxMinor: totals.taxMinor,
+      totalAmountMinor: totals.totalAmountMinor,
+      notes: req.body.notes,
+      approvalStatus: 'pending_review',
+    });
+
+    await recordAuditLog({
+      organizationId: req.tenant.organizationId,
+      userId: req.user.id,
+      entityType: 'invoice',
+      entityId: String(invoice._id),
+      action: 'invoice_created',
+      afterState: { invoiceNumber: invoice.invoiceNumber, totalAmountMinor: invoice.totalAmountMinor },
+      correlationId: req.correlationId,
+    });
+
+    return res.status(201).json({ invoice: { ...invoice.toObject(), id: String(invoice._id) } });
+  }),
+);
+
+router.get(
+  '/:id',
+  requirePermission(PERMISSIONS.PROCUREMENT_READ),
+  asyncHandler(async (req, res) => {
+    if (!objectIdSchema.safeParse(req.params.id).success) throw badRequest('Invalid invoice ID');
+    const invoice = await Invoice.findOne({
+      _id: req.params.id,
+      organizationId: req.tenant.organizationId,
+    })
+      .populate('supplierId', 'name code email phone')
+      .populate('purchaseOrderId', 'orderNumber status')
+      .populate('documentId', 'originalFileName documentType status')
+      .populate('approvedByUserId', 'name email')
+      .populate('lineItems.productId', 'sku canonicalName baseUnit')
+      .lean();
+    if (!invoice) throw notFound('Invoice not found');
+
+    return res.json({
+      invoice: {
+        ...invoice,
+        id: String(invoice._id),
+        supplier: invoice.supplierId ? { ...invoice.supplierId, id: String(invoice.supplierId._id) } : null,
+        purchaseOrder: invoice.purchaseOrderId
+          ? { ...invoice.purchaseOrderId, id: String(invoice.purchaseOrderId._id) }
+          : null,
+        document: invoice.documentId ? { ...invoice.documentId, id: String(invoice.documentId._id) } : null,
+        approvedBy: invoice.approvedByUserId
+          ? { ...invoice.approvedByUserId, id: String(invoice.approvedByUserId._id) }
+          : null,
+      },
+    });
+  }),
+);
+
+router.patch(
+  '/:id/approve',
+  requirePermission(PERMISSIONS.INVOICES_APPROVE),
+  validate(updateInvoiceApprovalSchema),
+  asyncHandler(async (req, res) => {
+    if (!objectIdSchema.safeParse(req.params.id).success) throw badRequest('Invalid invoice ID');
+    const invoice = await Invoice.findOne({
+      _id: req.params.id,
+      organizationId: req.tenant.organizationId,
+    });
+    if (!invoice) throw notFound('Invoice not found');
+
+    const beforeStatus = invoice.approvalStatus;
+    invoice.approvalStatus = req.body.approvalStatus;
+    if (req.body.notes) invoice.notes = `${invoice.notes ? `${invoice.notes}\n` : ''}${req.body.notes}`;
+    if (req.body.approvalStatus === 'approved') {
+      invoice.approvedByUserId = req.user.id;
+      invoice.approvedAt = new Date();
+    }
+    await invoice.save();
+
+    await recordAuditLog({
+      organizationId: req.tenant.organizationId,
+      userId: req.user.id,
+      entityType: 'invoice',
+      entityId: String(invoice._id),
+      action: `invoice_${req.body.approvalStatus}`,
+      beforeState: { approvalStatus: beforeStatus },
+      afterState: { approvalStatus: invoice.approvalStatus },
+      correlationId: req.correlationId,
+    });
+
+    return res.json({ invoice: { ...invoice.toObject(), id: String(invoice._id) } });
+  }),
+);
+
+export default router;

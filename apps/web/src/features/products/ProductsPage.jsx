@@ -1,0 +1,227 @@
+import { useCallback, useEffect, useState } from 'react';
+import { Archive, Check, GitMerge, Pencil, Plus, RotateCcw, Search, X } from 'lucide-react';
+import { PERMISSIONS } from '@supplysense/contracts';
+import { productsApi } from '../../api/endpoints.js';
+import { useAuth } from '../../context/AuthContext.jsx';
+import { useToast } from '../../context/ToastContext.jsx';
+import { useDocumentTitle } from '../../hooks/useDocumentTitle.js';
+import { formatCurrency } from '../../utils/format.js';
+import { Button, Card, DataTable, Input, PageHeader, StatusBadge, Tabs } from '../../components/ui/index.js';
+import { ProductFormModal } from './ProductFormModal.jsx';
+import { ProductDetailModal } from './ProductDetailModal.jsx';
+import { MergeProductsModal } from './MergeProductsModal.jsx';
+import { MatchDescriptionModal } from './MatchDescriptionModal.jsx';
+
+export function ProductsPage() {
+  useDocumentTitle('Products');
+  const { can } = useAuth();
+  const toast = useToast();
+  const [activeTab, setActiveTab] = useState('catalog');
+  const [products, setProducts] = useState([]);
+  const [candidates, setCandidates] = useState([]);
+  const [search, setSearch] = useState('');
+  const [showArchived, setShowArchived] = useState(false);
+
+  const [formOpen, setFormOpen] = useState(false);
+  const [editingProduct, setEditingProduct] = useState(null);
+  const [detailProductId, setDetailProductId] = useState(null);
+  const [mergeOpen, setMergeOpen] = useState(false);
+  const [matchOpen, setMatchOpen] = useState(false);
+
+  const loadProducts = useCallback(async () => {
+    try {
+      const [pRes, cRes] = await Promise.all([
+        productsApi.list({
+          limit: 100,
+          ...(search ? { search } : {}),
+          ...(showArchived ? { includeArchived: 'true' } : {}),
+        }),
+        productsApi.listMatchCandidates(),
+      ]);
+      setProducts(pRes.items || []);
+      setCandidates(cRes.items || []);
+    } catch (err) {
+      toast.error(err.message);
+    }
+  }, [search, showArchived, toast]);
+
+  useEffect(() => {
+    loadProducts();
+  }, [loadProducts]);
+
+  async function handleConfirmMatch(id, decision) {
+    try {
+      await productsApi.confirmMatch(id, { decision });
+      toast.success(`Match marked as ${decision}`);
+      loadProducts();
+    } catch (err) {
+      toast.error(err.message);
+    }
+  }
+
+  async function handleToggleArchive(product) {
+    try {
+      if (product.status === 'archived') {
+        await productsApi.update(product.id, { status: 'active' });
+        toast.success(`Restored ${product.sku}`);
+      } else {
+        await productsApi.archive(product.id);
+        toast.success(`Archived ${product.sku}`);
+      }
+      loadProducts();
+    } catch (err) {
+      toast.error(err.message);
+    }
+  }
+
+  return (
+    <div>
+      <PageHeader
+        title="Product Catalog"
+        subtitle="Canonical SKU registry, supplier offers/MOQ, merging, and attribute matching."
+        actions={
+          <>
+            {can(PERMISSIONS.PRODUCTS_ARCHIVE) && (
+              <Button variant="secondary" onClick={() => setMergeOpen(true)}>
+                <GitMerge className="h-4 w-4" aria-hidden="true" />
+                Merge Duplicates
+              </Button>
+            )}
+            {can(PERMISSIONS.PRODUCTS_MATCH) && (
+              <Button variant="secondary" onClick={() => setMatchOpen(true)}>
+                Match Description
+              </Button>
+            )}
+            {can(PERMISSIONS.PRODUCTS_WRITE) && (
+              <Button onClick={() => { setEditingProduct(null); setFormOpen(true); }}>
+                <Plus className="h-4 w-4" aria-hidden="true" />
+                Add Product
+              </Button>
+            )}
+          </>
+        }
+      />
+
+      <Tabs
+        activeTab={activeTab}
+        onChange={setActiveTab}
+        ariaLabel="Product sections"
+        tabs={[
+          { id: 'catalog', label: 'Canonical SKUs', count: products.length },
+          { id: 'matching', label: 'Match Candidates', count: candidates.length },
+        ]}
+      />
+
+      {activeTab === 'catalog' ? (
+        <div className="space-y-4">
+          <search>
+            <Card className="p-3.5 flex flex-col sm:flex-row sm:items-center gap-3 justify-between">
+              <div className="relative flex-1 max-w-md">
+                <Search className="h-4 w-4 absolute left-3 top-1/2 -translate-y-1/2" style={{ color: 'var(--text-muted)' }} aria-hidden="true" />
+                <Input aria-label="Search products" placeholder="Search SKU, canonical name, brand..." value={search} onChange={(e) => setSearch(e.target.value)} className="pl-9" />
+              </div>
+              <label className="inline-flex items-center gap-2 text-xs cursor-pointer" style={{ color: 'var(--text-secondary)' }}>
+                <input type="checkbox" checked={showArchived} onChange={(e) => setShowArchived(e.target.checked)} />
+                Show archived SKUs
+              </label>
+            </Card>
+          </search>
+
+          <DataTable
+            caption="Canonical product catalog"
+            columns={[
+              {
+                key: 'sku',
+                label: 'SKU',
+                render: (r) => (
+                  <button
+                    type="button"
+                    onClick={() => setDetailProductId(r.id)}
+                    className="font-mono-data text-xs font-medium bg-transparent border-0 p-0 cursor-pointer hover:underline"
+                    style={{ color: 'var(--brand)' }}
+                  >
+                    {r.sku}
+                  </button>
+                ),
+              },
+              { key: 'canonicalName', label: 'Product Name' },
+              { key: 'category', label: 'Category' },
+              { key: 'brand', label: 'Brand / Model', render: (r) => [r.brand, r.modelNumber].filter(Boolean).join(' · ') || '—' },
+              { key: 'baseUnit', label: 'Unit' },
+              { key: 'cost', label: 'Std Cost', align: 'right', render: (r) => <span className="font-mono-data text-xs">{formatCurrency(r.standardCostMinor, r.currency)}</span> },
+              { key: 'status', label: 'Status', render: (r) => <StatusBadge status={r.status} /> },
+              {
+                key: 'actions',
+                label: 'Actions',
+                align: 'right',
+                render: (r) => (
+                  <div className="inline-flex items-center gap-1">
+                    {can(PERMISSIONS.PRODUCTS_WRITE) && (
+                      <Button size="sm" variant="ghost" onClick={() => { setEditingProduct(r); setFormOpen(true); }} aria-label={`Edit ${r.sku}`}>
+                        <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
+                      </Button>
+                    )}
+                    {can(PERMISSIONS.PRODUCTS_ARCHIVE) && (
+                      <Button size="sm" variant="ghost" onClick={() => handleToggleArchive(r)} aria-label={r.status === 'archived' ? `Restore ${r.sku}` : `Archive ${r.sku}`}>
+                        {r.status === 'archived' ? <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" /> : <Archive className="h-3.5 w-3.5" aria-hidden="true" />}
+                      </Button>
+                    )}
+                  </div>
+                ),
+              },
+            ]}
+            rows={products}
+            emptyMessage="No products found. Add your first canonical SKU."
+          />
+        </div>
+      ) : (
+        <div className="space-y-3">
+          <p className="text-xs m-0" style={{ color: 'var(--text-muted)' }}>
+            Currently running deterministic token + structured-attribute matching. Semantic embeddings via Python sentence-transformers plug in during the AI phase.
+          </p>
+          <DataTable
+            caption="Product match candidates and reviewer decisions"
+            columns={[
+              { key: 'sourceDescription', label: 'Supplier Description' },
+              {
+                key: 'candidateProduct',
+                label: 'Candidate Canonical SKU',
+                render: (r) => (
+                  <span>
+                    <span className="font-mono-data text-xs font-medium">{r.candidateProduct?.sku}</span> — {r.candidateProduct?.canonicalName}
+                  </span>
+                ),
+              },
+              { key: 'tokenSimilarity', label: 'Token Score', align: 'right', render: (r) => <span className="tabular-nums">{Math.round((r.tokenSimilarity || 0) * 100)}%</span> },
+              { key: 'attributeMatchStatus', label: 'Attributes', render: (r) => <StatusBadge status={r.attributeMatchStatus === 'conflict' ? 'critical' : r.attributeMatchStatus === 'matched' ? 'healthy' : 'low'} /> },
+              { key: 'decisionStatus', label: 'Decision', render: (r) => <StatusBadge status={r.decisionStatus === 'confirmed' ? 'approved' : r.decisionStatus === 'rejected' ? 'rejected' : 'pending_review'} /> },
+              {
+                key: 'actions',
+                label: 'Review',
+                align: 'right',
+                render: (r) =>
+                  r.decisionStatus === 'pending' && can(PERMISSIONS.PRODUCTS_MATCH) ? (
+                    <div className="inline-flex gap-1.5">
+                      <Button size="sm" variant="subtle" onClick={() => handleConfirmMatch(r.id, 'confirmed')}>
+                        <Check className="h-3.5 w-3.5" aria-hidden="true" /> Confirm
+                      </Button>
+                      <Button size="sm" variant="danger" onClick={() => handleConfirmMatch(r.id, 'rejected')}>
+                        <X className="h-3.5 w-3.5" aria-hidden="true" /> Reject
+                      </Button>
+                    </div>
+                  ) : '—',
+              },
+            ]}
+            rows={candidates}
+            emptyMessage="No match candidates yet. Click Match Description to test supplier SKU normalization."
+          />
+        </div>
+      )}
+
+      <ProductFormModal open={formOpen} onClose={() => setFormOpen(false)} product={editingProduct} onSuccess={loadProducts} />
+      <ProductDetailModal productId={detailProductId} onClose={() => setDetailProductId(null)} onChanged={loadProducts} />
+      <MergeProductsModal open={mergeOpen} onClose={() => setMergeOpen(false)} products={products} onSuccess={loadProducts} />
+      <MatchDescriptionModal open={matchOpen} onClose={() => setMatchOpen(false)} onMatched={() => { setActiveTab('matching'); loadProducts(); }} />
+    </div>
+  );
+}

@@ -1,0 +1,31 @@
+{
+  "name": "supplysense",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "SupplySense — AI Procurement & Supplier Risk Intelligence Platform (MERN Foundation)",
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
+  "scripts": {
+    "dev": "concurrently -n api,web -c cyan,magenta \"npm run dev --workspace=@supplysense/api\" \"npm run dev --workspace=@supplysense/web\"",
+    "dev:api": "npm run dev --workspace=@supplysense/api",
+    "dev:web": "npm run dev --workspace=@supplysense/web",
+    "build": "npm run build --workspace=@supplysense/web",
+    "seed": "npm run seed --workspace=@supplysense/api",
+    "db:indexes": "npm run db:indexes --workspace=@supplysense/api",
+    "test": "npm run test --workspace=@supplysense/api && npm run test --workspace=@supplysense/web",
+    "test:api": "npm run test --workspace=@supplysense/api",
+    "test:web": "npm run test --workspace=@supplysense/web",
+    "test:e2e": "node e2e/qa-suite.mjs",
+    "lint": "npm run lint --workspace=@supplysense/api && npm run lint --workspace=@supplysense/web"
+  },
+  "devDependencies": {
+    "concurrently": "^9.1.2",
+    "playwright-core": "^1.66.1"
+  }
+}
