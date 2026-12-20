@@ -1,14 +1,16 @@
 import { useEffect, useState } from 'react';
+import { Link } from 'react-router-dom';
 import { Check, XCircle } from 'lucide-react';
 import { CURRENCIES } from '@supplysense/contracts';
 import { documentsApi } from '../../api/endpoints.js';
 import { useToast } from '../../context/ToastContext.jsx';
+import { formatCurrency } from '../../utils/format.js';
 import {
   buildLineItemsPayload,
   hydrateLineItems,
   LineItemsEditor,
 } from '../../components/LineItemsEditor.jsx';
-import { Button, Field, Input, Modal, Select } from '../../components/ui/index.js';
+import { Button, Card, DataTable, Field, Input, Modal, Select, StatusBadge } from '../../components/ui/index.js';
 
 export function DocumentReviewModal({
   doc,
@@ -16,6 +18,7 @@ export function DocumentReviewModal({
   products,
   defaultCurrency = 'INR',
   canApprove = false,
+  readOnly = false,
   onClose,
   onUpdated,
 }) {
@@ -33,6 +36,10 @@ export function DocumentReviewModal({
     notes: '',
   });
   const [lineItems, setLineItems] = useState(() => hydrateLineItems([], defaultCurrency));
+
+  const isReadOnly = Boolean(
+    doc && (readOnly || ['completed', 'rejected'].includes(doc.processingStatus)),
+  );
 
   useEffect(() => {
     if (!doc) return;
@@ -106,8 +113,57 @@ export function DocumentReviewModal({
   }
 
   return (
-    <Modal open={Boolean(doc)} onClose={onClose} title={`Review: ${doc?.originalFileName || ''}`} size="lg">
-      {doc && (
+    <Modal open={Boolean(doc)} onClose={onClose} title={doc ? `${isReadOnly ? 'View' : 'Review'}: ${doc.originalFileName}` : 'Document'} size="lg">
+      {doc && isReadOnly && (
+        <div className="space-y-4">
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+            <Card className="p-3">
+              <p className="text-xs m-0 mb-1" style={{ color: 'var(--text-muted)' }}>Status</p>
+              <StatusBadge status={doc.processingStatus} />
+            </Card>
+            <Card className="p-3">
+              <p className="text-xs m-0" style={{ color: 'var(--text-muted)' }}>Supplier</p>
+              <p className="text-sm font-semibold m-0">{doc.supplier?.name || doc.extraction?.supplierName || '—'}</p>
+            </Card>
+            <Card className="p-3">
+              <p className="text-xs m-0" style={{ color: 'var(--text-muted)' }}>Invoice #</p>
+              <p className="font-mono-data text-sm font-semibold m-0">{doc.extraction?.invoiceNumber || '—'}</p>
+            </Card>
+            <Card className="p-3">
+              <p className="text-xs m-0" style={{ color: 'var(--text-muted)' }}>Invoice Date</p>
+              <p className="text-sm font-semibold m-0">{doc.extraction?.invoiceDate || '—'}</p>
+            </Card>
+          </div>
+          {doc.extraction?.notes && (
+            <Card className="p-3 text-xs whitespace-pre-line" style={{ background: 'var(--bg-subtle)' }}>
+              <strong>Notes:</strong> {doc.extraction.notes}
+            </Card>
+          )}
+          <DataTable
+            caption="Extracted line items"
+            rowKey={(r, idx) => `${r.description}-${idx}`}
+            columns={[
+              { key: 'description', label: 'Description' },
+              { key: 'quantity', label: 'Qty', align: 'right' },
+              { key: 'unitPriceMinor', label: 'Unit Price', align: 'right', render: (r) => formatCurrency(r.unitPriceMinor, doc.extraction?.currency || defaultCurrency) },
+              { key: 'taxPercent', label: 'Tax %', align: 'right', render: (r) => `${r.taxPercent || 0}%` },
+            ]}
+            rows={doc.extraction?.lineItems || []}
+            emptyMessage="No line items were extracted for this document."
+          />
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t" style={{ borderColor: 'var(--border-subtle)' }}>
+            <div>
+              {doc.approvedInvoiceId && (
+                <Link to="/procurement" onClick={onClose} className="text-sm font-medium underline" style={{ color: 'var(--brand)' }}>
+                  Open Procurement → Invoices
+                </Link>
+              )}
+            </div>
+            <Button variant="secondary" onClick={onClose}>Close</Button>
+          </div>
+        </div>
+      )}
+      {doc && !isReadOnly && (
         <div className="space-y-4">
           <p className="text-xs m-0" style={{ color: 'var(--text-muted)' }}>
             Enter or verify supplier invoice fields manually until Python OCR/NLP extraction is connected.

@@ -308,7 +308,9 @@ describe('Inventory, Procurement, and Document Workflows', () => {
       .set(auth)
       .send({ horizonDays: 14 });
     expect(fc.status).toBe(202);
-    expect(fc.body.phasePending).toBe('bullmq_and_python_ai');
+    expect(fc.body.phasePending).toBe(
+      process.env.REDIS_URL ? 'python_ai' : 'bullmq_and_python_ai',
+    );
   });
 
   test('supports product merge, supplier offer CRUD, thresholds, PO status guards, and rec modify', async () => {
@@ -640,5 +642,185 @@ describe('Inventory, Procurement, and Document Workflows', () => {
       process.env.REDIS_URL = origEnv;
       resetCacheServiceForTests(null);
     }
+  });
+
+  test('queues email outbox events for password reset, org invite, critical stock, and late delivery', async () => {
+    const { auth, warehouse, product, supplier } = await bootstrapOrg();
+
+    // 1. Password reset queues password_reset email
+    const forgot = await request(app).post('/api/v1/auth/forgot-password').send({ email: 'ops@workflow.test' });
+    expect(forgot.status).toBe(200);
+    const resetEvt = await OutboxEvent.findOne({ 'payload.emailTemplate': 'password_reset' }).lean();
+    expect(resetEvt).toBeTruthy();
+    expect(resetEvt.payload.to).toBe('ops@workflow.test');
+    expect(resetEvt.payload.templateData.resetUrl).toContain('/reset-password?token=');
+
+    // 2. Member invite queues org_invite email
+    const invite = await request(app)
+      .post('/api/v1/organizations/current/members')
+      .set(auth)
+      .send({ name: 'New Buyer', email: 'buyer@workflow.test', role: 'procurement_manager' });
+    expect(invite.status).toBe(201);
+    const inviteEvt = await OutboxEvent.findOne({ 'payload.emailTemplate': 'org_invite' }).lean();
+    expect(inviteEvt).toBeTruthy();
+    expect(inviteEvt.payload.to).toBe('buyer@workflow.test');
+    expect(inviteEvt.payload.templateData.temporaryPassword).toBeTruthy();
+
+    // 3. Low/critical stock movement queues alert email fan-out (deduplicated)
+    const move = await request(app).post('/api/v1/inventory/movements').set(auth).send({
+      productId: product.id,
+      warehouseId: warehouse.id,
+      movementType: 'receipt',
+      quantity: 2,
+      idempotencyKey: 'email-low-stock-1',
+    });
+    expect(move.status).toBe(201);
+    const stockAlertEvts = await OutboxEvent.find({
+      'payload.emailTemplate': 'alert',
+      'payload.type': { $in: ['low_stock', 'critical_stock', 'out_of_stock'] },
+    }).lean();
+    expect(stockAlertEvts).toHaveLength(1);
+
+    // 4. Late delivery queues supplier_risk alert email
+    const poRes = await request(app).post('/api/v1/purchase-orders').set(auth).send({
+      orderNumber: 'PO-LATE-EMAIL-1',
+      supplierId: supplier.id,
+      warehouseId: warehouse.id,
+      promisedDeliveryDate: '2026-10-01',
+      lineItems: [{ productId: product.id, description: 'Sensor', quantity: 5, unitPriceMinor: 1000 }],
+    });
+    await request(app)
+      .patch(`/api/v1/purchase-orders/${poRes.body.purchaseOrder.id}/status`)
+      .set(auth)
+      .send({ status: 'confirmed' });
+    const delRes = await request(app).post('/api/v1/deliveries').set(auth).send({
+      purchaseOrderId: poRes.body.purchaseOrder.id,
+      actualDeliveryDate: '2026-10-10',
+      deliveredItems: [{ productId: product.id, quantityDelivered: 5 }],
+    });
+    expect(delRes.status).toBe(201);
+    const lateEvt = await OutboxEvent.findOne({
+      'payload.emailTemplate': 'alert',
+      'payload.type': 'supplier_risk',
+    }).lean();
+    expect(lateEvt).toBeTruthy();
+  });
+
+  test('regression checks: query filters, job cancel & retry payload preservation, invoice document populate, simulation guards', async () => {
+    const { auth, warehouse, product, supplier } = await bootstrapOrg();
+
+    // 1. Archive product & confirm ?includeArchived=true is NOT stripped by Zod
+    const archRes = await request(app).delete(`/api/v1/products/${product.id}`).set(auth);
+    expect(archRes.status).toBe(200);
+    const activeOnly = await request(app).get('/api/v1/products').set(auth);
+    expect(activeOnly.body.items).toHaveLength(0);
+    const withArchived = await request(app).get('/api/v1/products?includeArchived=true').set(auth);
+    expect(withArchived.body.items).toHaveLength(1);
+    await request(app).patch(`/api/v1/products/${product.id}`).set(auth).send({ status: 'active' });
+
+    // 2. Archive supplier & confirm ?includeArchived=true works
+    await request(app).patch(`/api/v1/suppliers/${supplier.id}`).set(auth).send({ status: 'archived' });
+    const supActive = await request(app).get('/api/v1/suppliers').set(auth);
+    expect(supActive.body.items).toHaveLength(0);
+    const supAll = await request(app).get('/api/v1/suppliers?includeArchived=true').set(auth);
+    expect(supAll.body.items).toHaveLength(1);
+    await request(app).patch(`/api/v1/suppliers/${supplier.id}`).set(auth).send({ status: 'active' });
+
+    // 3. Jobs filtering by status & jobType, POST /jobs/:id/cancel, and retry payload preservation
+    const fcJob = await request(app).post('/api/v1/forecasts/generate').set(auth).send({ horizonDays: 30 });
+    expect(fcJob.status).toBe(202);
+    const simJob = await request(app).post('/api/v1/simulations').set(auth).send({
+      policyName: 'ROP Test',
+      startDate: '2026-09-01',
+      endDate: '2026-10-01',
+      randomSeed: 7,
+    });
+    expect(simJob.status).toBe(202);
+
+    const onlyForecast = await request(app)
+      .get('/api/v1/jobs?jobType=demand_forecasting&status=queued')
+      .set(auth);
+    expect(onlyForecast.status).toBe(200);
+    expect(onlyForecast.body.items.length).toBeGreaterThanOrEqual(1);
+    expect(onlyForecast.body.items.every((j) => j.jobType === 'demand_forecasting' && j.status === 'queued')).toBe(true);
+
+    const cancelled = await request(app).post(`/api/v1/jobs/${simJob.body.job.id}/cancel`).set(auth);
+    expect(cancelled.status).toBe(200);
+    expect(cancelled.body.job.status).toBe('cancelled');
+    const badCancel = await request(app).post(`/api/v1/jobs/${simJob.body.job.id}/cancel`).set(auth);
+    expect(badCancel.status).toBe(400);
+
+    await ProcessingJob.updateOne({ _id: fcJob.body.job.id }, { $set: { status: 'failed' } });
+    const retried = await request(app).post(`/api/v1/jobs/${fcJob.body.job.id}/retry`).set(auth);
+    expect(retried.status).toBe(200);
+    const retryEvt = await OutboxEvent.findOne({
+      eventType: 'job.retry.requested',
+      'payload.processingJobId': fcJob.body.job.id,
+    }).lean();
+    expect(retryEvt.payload.horizonDays).toBe(30);
+
+    // 4. Simulation validation guards (invalid ID & endDate < startDate)
+    const badSimId = await request(app).get('/api/v1/simulations/not-an-id').set(auth);
+    expect(badSimId.status).toBe(400);
+    const badSimRange = await request(app).post('/api/v1/simulations').set(auth).send({
+      policyName: 'Reversed Dates',
+      startDate: '2026-10-10',
+      endDate: '2026-09-01',
+    });
+    expect(badSimRange.status).toBe(400);
+
+    // 5. Invoice populate returns document.processingStatus (not undefined status)
+    const initDoc = await request(app).post('/api/v1/documents/upload/initiate').set(auth).send({
+      documentType: 'invoice',
+      originalFileName: 'pop-check.pdf',
+      mimeType: 'application/pdf',
+      fileSize: 64,
+      supplierId: supplier.id,
+    });
+    const pdfBuf = Buffer.from('%PDF-1.4\n1 0 obj <<>> endobj\n%%EOF\n', 'utf8');
+    await request(app)
+      .put(initDoc.body.upload.url)
+      .set('Content-Type', 'application/pdf')
+      .send(pdfBuf);
+    await request(app).post(`/api/v1/documents/${initDoc.body.document.id}/upload/complete`).set(auth);
+    const inv = await request(app).post('/api/v1/invoices').set(auth).send({
+      supplierId: supplier.id,
+      documentId: initDoc.body.document.id,
+      invoiceNumber: 'INV-POP-01',
+      invoiceDate: '2026-12-01',
+      lineItems: [{ productId: product.id, description: 'Sensor', quantity: 1, unitPriceMinor: 5000 }],
+    });
+    expect(inv.status).toBe(201);
+    const invDet = await request(app).get(`/api/v1/invoices/${inv.body.invoice.id}`).set(auth);
+    expect(invDet.body.invoice.document.processingStatus).toBe('awaiting_review');
+
+    // 6. Reject empty quantity_sold in CSV sales import instead of coercing '' -> 0
+    const badSalesCsv = 'sku,warehouse_code,date,quantity_sold\n' + `${product.sku},${warehouse.code},2026-12-01,\n`;
+    const impSales = await request(app)
+      .post('/api/v1/inventory/sales/import')
+      .set(auth)
+      .attach('file', Buffer.from(badSalesCsv, 'utf8'), { filename: 'bad-sales.csv', contentType: 'text/csv' });
+    expect(impSales.status).toBe(200);
+    expect(impSales.body.imported).toBe(0);
+    expect(impSales.body.skipped).toBe(1);
+
+    // 7. Reject foreign documentId when creating invoice (cross-tenant isolation)
+    const foreignOrg = await request(app).post('/api/v1/auth/register').send({
+      name: 'Other Admin',
+      email: 'other@tenant.test',
+      password: 'Password123',
+      organizationName: 'Other Org',
+    });
+    const foreignInv = await request(app)
+      .post('/api/v1/invoices')
+      .set('Authorization', `Bearer ${foreignOrg.body.accessToken}`)
+      .send({
+        supplierId: (await request(app).post('/api/v1/suppliers').set('Authorization', `Bearer ${foreignOrg.body.accessToken}`).send({ name: 'Other Sup' })).body.supplier.id,
+        documentId: initDoc.body.document.id,
+        invoiceNumber: 'INV-CROSS-1',
+        invoiceDate: '2026-12-01',
+        lineItems: [{ description: 'Item', quantity: 1, unitPriceMinor: 100 }],
+      });
+    expect(foreignInv.status).toBe(404);
   });
 });

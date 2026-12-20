@@ -105,7 +105,8 @@ function createStaticAndProxyServer() {
 }
 
 async function waitForPageSettled(page) {
-  await page.waitForLoadState('networkidle').catch(() => {});
+  // Cap networkidle so long-lived SSE streams (/jobs/stream) never stall 30s per step
+  await page.waitForLoadState('networkidle', { timeout: 2500 }).catch(() => {});
   await page.waitForTimeout(350);
 }
 
@@ -548,10 +549,160 @@ async function run() {
 
     const row2Text = await row2.innerText();
     const row2ReviewCount = await row2.getByRole('button', { name: 'Review' }).count();
-    if (row2Text.includes('Rejected') && row2ReviewCount === 0) {
-      pass('Document rejected via UI, shows Rejected badge, and hides Review button');
+    const row2ViewCount = await row2.getByRole('button', { name: 'View' }).count();
+    if (row2Text.includes('Rejected') && row2ReviewCount === 0 && row2ViewCount === 1) {
+      pass('Document rejected via UI, shows Rejected badge, hides Review, and exposes read-only View');
     } else {
-      fail('Rejected document UI check failed', `text=${row2Text}, reviewCount=${row2ReviewCount}`);
+      fail('Rejected document UI check failed', `text=${row2Text}, reviewCount=${row2ReviewCount}, viewCount=${row2ViewCount}`);
+    }
+
+    // Verify read-only View modal opens for approved document and links to Procurement -> Invoices
+    await row1.getByRole('button', { name: 'View' }).click();
+    await page.waitForSelector('dialog[open]', { timeout: 5000 });
+    const viewDocText = await page.locator('dialog[open]').innerText();
+    if (viewDocText.includes('View: e2e-multiline-bill.pdf') && viewDocText.includes('DOC-INV-E2E-01')) {
+      pass('Approved document read-only View modal shows extracted fields');
+    } else {
+      fail('Approved document View modal mismatch', viewDocText.slice(0, 250));
+    }
+    await page.keyboard.press('Escape');
+
+    // 7b. Deep feature verification: archive filter, Movement/Match badges, Supplier detail, Simulation modal, Jobs review/filter/cancel, Notifications bell sync, Settings tabs
+    await page.goto(`${WEB_ORIGIN}/products`, { waitUntil: 'networkidle' });
+    await waitForPageSettled(page);
+    const firstArchiveBtn = page.locator('table tbody tr').first().getByRole('button', { name: /Archive /i });
+    const archLabel = await firstArchiveBtn.getAttribute('aria-label');
+    const archSku = archLabel?.replace('Archive ', '') || '';
+    await firstArchiveBtn.click();
+    await waitForPageSettled(page);
+    await page.getByLabel('Show archived SKUs').check();
+    await waitForPageSettled(page);
+    const archivedVisible = await page.locator('table tbody', { hasText: archSku }).count();
+    if (archivedVisible > 0) {
+      pass('Products "Show archived SKUs" filter works (Zod query fix verified)');
+      await page.getByRole('button', { name: `Restore ${archSku}` }).click();
+      await waitForPageSettled(page);
+    } else {
+      fail('Archived SKU not shown when Show archived SKUs checked', archSku);
+    }
+
+    await page.getByRole('tab', { name: /Match Candidates/i }).click();
+    await waitForPageSettled(page);
+    const matchTabText = await page.locator('table').innerText();
+    if (!matchTabText.includes('Critical') && !matchTabText.includes('Healthy')) {
+      pass('Match Candidates uses accurate attribute badges (not stock statuses)');
+    } else {
+      fail('Match Candidates still shows misleading stock badge text', matchTabText.slice(0, 250));
+    }
+
+    await page.goto(`${WEB_ORIGIN}/inventory`, { waitUntil: 'networkidle' });
+    await waitForPageSettled(page);
+    await page.getByRole('tab', { name: /Movement Ledger/i }).click();
+    await waitForPageSettled(page);
+    const mvText = await page.locator('table tbody').innerText();
+    if (!mvText.includes('Confirmed') || mvText.includes('Receipt') || mvText.includes('Issue')) {
+      pass('Inventory Movement Ledger displays real movement type badges');
+    } else {
+      fail('Movement Ledger badge mismatch', mvText.slice(0, 250));
+    }
+
+    await page.goto(`${WEB_ORIGIN}/suppliers`, { waitUntil: 'networkidle' });
+    await waitForPageSettled(page);
+    await page.locator('table tbody tr').first().locator('button').first().click();
+    await page.waitForSelector('dialog[open]', { timeout: 5000 });
+    await waitForPageSettled(page);
+    const supModalText = await page.locator('dialog[open]').innerText();
+    if (supModalText.includes('Recent Purchase Orders') && supModalText.includes('Recent Deliveries')) {
+      pass('Supplier Detail modal renders Recent POs & Recent Deliveries tables');
+    } else {
+      fail('Supplier Detail modal missing PO/Delivery tables', supModalText.slice(0, 300));
+    }
+    await page.getByRole('button', { name: 'Queue Refresh' }).click();
+    await waitForPageSettled(page);
+    await page.keyboard.press('Escape');
+
+    await page.goto(`${WEB_ORIGIN}/simulations`, { waitUntil: 'networkidle' });
+    await waitForPageSettled(page);
+    await page.getByRole('button', { name: /Queue Backtest Run/i }).click();
+    await page.waitForSelector('dialog[open]', { timeout: 5000 });
+    await page.fill('#sim-name', 'E2E Custom Policy Backtest');
+    await page.fill('#sim-seed', '99');
+    await page.getByRole('button', { name: 'Queue Backtest', exact: true }).click();
+    await page.waitForSelector('dialog[open]', { state: 'detached', timeout: 7000 });
+    await waitForPageSettled(page);
+    pass('Custom Simulation Backtest queued via modal');
+
+    await page.goto(`${WEB_ORIGIN}/jobs`, { waitUntil: 'domcontentloaded' });
+    await waitForPageSettled(page);
+    await page.getByText('Live', { exact: true }).waitFor({ timeout: 5000 });
+    await page.getByLabel('Filter jobs by status').selectOption('queued');
+    await page.waitForTimeout(400);
+    await page.getByLabel('Filter jobs by type').selectOption('simulation_backtest');
+    await page.waitForTimeout(400);
+    const simJobRow = page.locator('table tbody tr', { hasText: 'Simulation Backtest' }).first();
+    await simJobRow.getByRole('button', { name: 'Review' }).click();
+    await page.waitForSelector('dialog[open]', { timeout: 5000 });
+    await page.waitForTimeout(300);
+    const jobDlgText = await page.locator('dialog[open]').innerText();
+    if (jobDlgText.includes('Job: Simulation Backtest') && jobDlgText.includes('Open Simulations')) {
+      pass('JobDetailModal opened with metadata, progress, and entity deep-link');
+      await shot(page, '12_job_detail_modal.png');
+    } else {
+      fail('JobDetailModal missing expected details', jobDlgText.slice(0, 300));
+    }
+    await page.getByRole('button', { name: 'Cancel Job' }).click();
+    await page.waitForTimeout(500);
+    const afterCancelText = await page.locator('dialog[open]').innerText();
+    if (afterCancelText.includes('Cancelled')) {
+      pass('Queued job cancelled live inside JobDetailModal');
+    } else {
+      fail('Job cancellation did not update JobDetailModal', afterCancelText.slice(0, 250));
+    }
+    await page.keyboard.press('Escape');
+    await page.getByRole('button', { name: 'Clear filters' }).click();
+    await page.waitForTimeout(400);
+
+    await page.goto(`${WEB_ORIGIN}/settings`, { waitUntil: 'networkidle' });
+    await waitForPageSettled(page);
+    for (const tabLabel of ['Organization', 'Warehouses', 'Members & Roles', 'Audit Logs', 'Account']) {
+      await page.getByRole('tab', { name: new RegExp(tabLabel, 'i') }).click();
+      await waitForPageSettled(page);
+    }
+    const acctText = await page.locator('main').innerText();
+    if (!acctText.includes('unlocks in a later phase')) {
+      pass('All Settings tabs render cleanly with updated email copy');
+    } else {
+      fail('Stale email copy remained in Account tab', acctText.slice(0, 300));
+    }
+
+    await page.goto(`${WEB_ORIGIN}/procurement`, { waitUntil: 'networkidle' });
+    await waitForPageSettled(page);
+    await page.getByRole('tab', { name: /Purchase Orders/i }).click();
+    await waitForPageSettled(page);
+    const e2ePoRow = page.locator('table tbody tr', { hasText: 'PO-E2E-MULTI-01' });
+    await e2ePoRow.getByRole('button', { name: 'Confirm' }).click();
+    await waitForPageSettled(page);
+    await page.getByRole('button', { name: 'Record Delivery' }).click();
+    await page.waitForSelector('dialog[open]', { timeout: 5000 });
+    const delPoVal = await page.locator('#del-po option').evaluateAll((opts) => {
+      const m = opts.find((o) => o.textContent.includes('PO-E2E-MULTI-01'));
+      return m ? m.value : '';
+    });
+    if (delPoVal) {
+      await page.locator('#del-po').selectOption(delPoVal);
+      await page.fill('#del-qty', '1');
+      await page.getByRole('button', { name: 'Save Delivery' }).click();
+      await page.waitForSelector('dialog[open]', { state: 'detached', timeout: 7000 });
+      await waitForPageSettled(page);
+      await page.getByRole('tab', { name: /Deliveries/i }).click();
+      await waitForPageSettled(page);
+      await page.locator('table tbody tr', { hasText: 'PO-E2E-MULTI-01' }).first().getByRole('button', { name: 'PO-E2E-MULTI-01' }).click();
+      await page.waitForSelector('dialog[open]', { timeout: 5000 });
+      await page.keyboard.press('Escape');
+      pass('Partial delivery recorded & PO # deep-link opened PO Detail modal');
+    } else {
+      fail('Confirmed PO-E2E-MULTI-01 missing from RecordDeliveryModal dropdown');
+      await page.keyboard.press('Escape');
     }
 
     // 8. Responsive checks (Tablet + Mobile Light & Dark)
@@ -595,8 +746,16 @@ async function run() {
       (await vPage.getByRole('button', { name: /New PO/i }).count()) +
       (await vPage.getByRole('button', { name: 'Record Supplier Invoice' }).count()) +
       (await vPage.getByRole('button', { name: /Generate Recommendations/i }).count());
-    if (viewerWriteCount === 0) pass('RBAC Viewer hides procurement write/generate buttons');
-    else fail('RBAC Viewer exposed write buttons', `count=${viewerWriteCount}`);
+    await vPage.goto(`${WEB_ORIGIN}/jobs`, { waitUntil: 'domcontentloaded' });
+    await waitForPageSettled(vPage);
+    const viewerJobMutateCount =
+      (await vPage.getByRole('button', { name: 'Retry' }).count()) +
+      (await vPage.getByRole('button', { name: 'Cancel' }).count());
+    if (viewerWriteCount === 0 && viewerJobMutateCount === 0) {
+      pass('RBAC Viewer hides procurement write/generate and job retry/cancel buttons');
+    } else {
+      fail('RBAC Viewer exposed write/job-mutate buttons', `proc=${viewerWriteCount}, jobs=${viewerJobMutateCount}`);
+    }
     await viewerContext.close();
 
     fs.writeFileSync(path.join(ARTIFACTS_DIR, 'qa-report.json'), JSON.stringify(report, null, 2), 'utf8');

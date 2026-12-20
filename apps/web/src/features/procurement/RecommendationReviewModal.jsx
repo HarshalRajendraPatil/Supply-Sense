@@ -37,11 +37,15 @@ export function RecommendationReviewModal({ selected, suppliers = [], onClose, o
     if (!rec) return;
     setSubmitting(true);
     try {
-      await procurementApi.decideRecommendation(rec.id, action, {
+      const res = await procurementApi.decideRecommendation(rec.id, action, {
         comments,
         createDraftPurchaseOrder: action === 'approve' && createDraftPo,
       });
-      toast.success(`Recommendation ${action}d`);
+      const labelMap = { approve: 'approved', reject: 'rejected', defer: 'deferred' };
+      const poSuffix = res?.draftPurchaseOrder?.orderNumber
+        ? ` — created draft PO ${res.draftPurchaseOrder.orderNumber}`
+        : '';
+      toast.success(`Recommendation ${labelMap[action] || action}${poSuffix}`);
       onClose();
       onUpdated?.();
     } catch (err) {

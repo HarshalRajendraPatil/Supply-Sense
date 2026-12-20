@@ -33,7 +33,7 @@ export async function buildDashboardSummary(organizationId) {
     salesByWeek,
     recentActivity,
   ] = await Promise.all([
-    Organization.findById(orgId).select('name defaultCurrency isDemoSynthetic').lean(),
+    Organization.findById(orgId).select('name defaultCurrency isDemoSynthetic settings').lean(),
     Product.countDocuments({ organizationId: orgId, status: 'active' }),
     Supplier.countDocuments({ organizationId: orgId, status: { $ne: 'archived' } }),
     ProcurementRecommendation.countDocuments({
@@ -138,7 +138,10 @@ export async function buildDashboardSummary(organizationId) {
         stockStatus: i.stockStatus,
       })),
       highRiskSuppliers: supplierMetrics
-        .filter((m) => m.supplierId && m.deliveredOrders >= 3 && (m.lateDeliveryRate || 0) >= 0.4)
+        .filter((m) => {
+          const mediumMax = org?.settings?.riskThresholds?.mediumMax ?? 0.5;
+          return m.supplierId && m.deliveredOrders >= 3 && (m.lateDeliveryRate || 0) > mediumMax;
+        })
         .map((m) => ({
           supplierId: String(m.supplierId._id),
           name: m.supplierId.name,

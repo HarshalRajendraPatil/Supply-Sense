@@ -52,9 +52,14 @@ export function AppShell() {
   }, [location.pathname]);
 
   useEffect(() => {
-    notificationsApi.list(1)
-      .then((res) => setUnreadCount(res?.unreadCount || 0))
-      .catch(() => {});
+    const refreshCount = () => {
+      notificationsApi.list(1)
+        .then((res) => setUnreadCount(res?.unreadCount || 0))
+        .catch(() => {});
+    };
+    refreshCount();
+    window.addEventListener('ss:notifications-changed', refreshCount);
+    return () => window.removeEventListener('ss:notifications-changed', refreshCount);
   }, [location.pathname]);
 
   const navContent = (

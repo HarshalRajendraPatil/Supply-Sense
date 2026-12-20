@@ -1,19 +1,27 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { procurementApi } from '../../api/endpoints.js';
 import { useToast } from '../../context/ToastContext.jsx';
 import { Button, Field, Input, Modal, Select } from '../../components/ui/index.js';
 
-export function RecordDeliveryModal({ open, onClose, openPos, products, onSuccess }) {
-  const toast = useToast();
-  const [submitting, setSubmitting] = useState(false);
-  const [form, setForm] = useState({
+function emptyForm() {
+  return {
     purchaseOrderId: '',
     actualDeliveryDate: new Date().toISOString().slice(0, 10),
     productId: '',
     quantityDelivered: 1,
     receiveIntoInventory: true,
     notes: '',
-  });
+  };
+}
+
+export function RecordDeliveryModal({ open, onClose, openPos, products, onSuccess }) {
+  const toast = useToast();
+  const [submitting, setSubmitting] = useState(false);
+  const [form, setForm] = useState(() => emptyForm());
+
+  useEffect(() => {
+    if (open) setForm(emptyForm());
+  }, [open]);
 
   async function handleSubmit(e) {
     e.preventDefault();
@@ -39,17 +47,33 @@ export function RecordDeliveryModal({ open, onClose, openPos, products, onSucces
   return (
     <Modal open={open} onClose={onClose} title="Record Supplier Delivery">
       <form onSubmit={handleSubmit} className="space-y-4">
+        {openPos.length === 0 && (
+          <p
+            className="text-xs rounded-lg border px-3 py-2 m-0"
+            style={{
+              background: 'var(--warning-bg)',
+              color: 'var(--warning-text)',
+              borderColor: 'var(--warning-border)',
+            }}
+          >
+            No confirmed or partially received Purchase Orders are available yet. Confirm a PO first before recording a delivery.
+          </p>
+        )}
         <Field label="Purchase Order (Confirmed / Partial)" htmlFor="del-po" required>
           <Select
             id="del-po"
             value={form.purchaseOrderId}
             onChange={(e) => {
               const po = openPos.find((x) => x.id === e.target.value);
+              const firstLine = po?.lineItems?.[0];
+              const remaining = firstLine
+                ? Math.max(1, (firstLine.quantity || 1) - (firstLine.receivedQuantity || 0))
+                : 1;
               setForm((p) => ({
                 ...p,
                 purchaseOrderId: e.target.value,
-                productId: po?.lineItems?.[0]?.productId || '',
-                quantityDelivered: po?.lineItems?.[0]?.quantity || 1,
+                productId: firstLine?.productId || '',
+                quantityDelivered: remaining,
               }));
             }}
             required
@@ -74,13 +98,16 @@ export function RecordDeliveryModal({ open, onClose, openPos, products, onSucces
             {products.map((p) => <option key={p.id} value={p.id}>{p.sku} — {p.canonicalName}</option>)}
           </Select>
         </Field>
+        <Field label="Notes (optional)" htmlFor="del-notes">
+          <Input id="del-notes" value={form.notes} onChange={(e) => setForm((p) => ({ ...p, notes: e.target.value }))} placeholder="Challan number or inspection remarks" />
+        </Field>
         <div className="flex items-center gap-2">
           <input id="del-receive" type="checkbox" checked={form.receiveIntoInventory} onChange={(e) => setForm((p) => ({ ...p, receiveIntoInventory: e.target.checked }))} />
           <label htmlFor="del-receive" className="text-sm">Post receipt movement into inventory atomically</label>
         </div>
         <div className="flex justify-end gap-2 pt-2">
           <Button variant="secondary" onClick={onClose}>Cancel</Button>
-          <Button type="submit" loading={submitting}>Save Delivery</Button>
+          <Button type="submit" disabled={openPos.length === 0} loading={submitting}>Save Delivery</Button>
         </div>
       </form>
     </Modal>

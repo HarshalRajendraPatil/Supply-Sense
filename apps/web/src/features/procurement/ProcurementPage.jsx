@@ -270,7 +270,7 @@ export function ProcurementPage() {
               label: 'Action',
               align: 'right',
               render: (r) =>
-                can(PERMISSIONS.INVOICES_APPROVE) && r.approvalStatus === 'pending_review' ? (
+                can(PERMISSIONS.INVOICES_APPROVE) && ['pending_review', 'duplicate_flagged'].includes(r.approvalStatus) ? (
                   <div className="inline-flex gap-1.5">
                     <Button size="sm" variant="subtle" onClick={() => handleInvoiceApproval(r.id, 'approved')}>Approve</Button>
                     <Button size="sm" variant="danger" onClick={() => handleInvoiceApproval(r.id, 'rejected')}>Reject</Button>
@@ -287,7 +287,23 @@ export function ProcurementPage() {
         <DataTable
           caption="Recorded deliveries and timeliness"
           columns={[
-            { key: 'po', label: 'PO #', render: (r) => <span className="font-mono-data text-xs">{r.purchaseOrder?.orderNumber || '—'}</span> },
+            {
+              key: 'po',
+              label: 'PO #',
+              render: (r) =>
+                r.purchaseOrder?.id ? (
+                  <button
+                    type="button"
+                    onClick={() => openPoDetail(r.purchaseOrder.id)}
+                    className="font-mono-data text-xs font-medium bg-transparent border-0 p-0 cursor-pointer hover:underline"
+                    style={{ color: 'var(--brand)' }}
+                  >
+                    {r.purchaseOrder.orderNumber}
+                  </button>
+                ) : (
+                  <span className="font-mono-data text-xs">{r.purchaseOrder?.orderNumber || '—'}</span>
+                ),
+            },
             { key: 'supplier', label: 'Supplier', render: (r) => r.supplier?.name || '—' },
             { key: 'promised', label: 'Promised', render: (r) => formatDate(r.promisedDeliveryDate, organization?.timezone) },
             { key: 'actual', label: 'Actual', render: (r) => formatDate(r.actualDeliveryDate, organization?.timezone) },

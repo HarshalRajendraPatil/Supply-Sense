@@ -45,21 +45,27 @@ We are building **MERN-first** (React, Express, Node.js, MongoDB/Mongoose, JavaS
   - Procurement: `RecommendationReviewModal` (**Modify Qty/Supplier/Date** + Approve/Defer/Reject), multi-line `CreatePoModal` & `CreateInvoiceModal` (shared reusable `LineItemsEditor` with live subtotal/discount/tax/total preview), `PurchaseOrderDetailModal` (line items + received progress + totals), `InvoiceDetailModal` (`GET /api/v1/invoices/:id` with linked PO, GST/Tax ID, source document, approver name, line items, and inline Approve/Reject actions), full PO status buttons (`Mark Sent`, `Confirm`, `Cancel`), delivery status guard (`confirmed`/`partially_received` only) + cross-tenant product verification.
   - Security & hardening: rotated `JWT_ACCESS_SECRET` and `STORAGE_SIGNING_SECRET` to 384-bit CSPRNG values in local `.env` files, upgraded `multer` to `^2.5.0`, added dedicated `refreshLimiter` (`300 / 15m`) separate from brute-force `authLimiter` (`40 / 15m`) so normal reloads never trigger `429` logouts, and fixed `PageHeader` desktop button wrapping.
   - Documents, labels & auth polish: renamed `New Invoice` / `Create Supplier Invoice` → **`Record Supplier Invoice`**, promoted `LineItemsEditor` to shared [components/LineItemsEditor.jsx](apps/web/src/components/LineItemsEditor.jsx) (with `hydrateLineItems`) reused by PO, Invoice, and extracted [DocumentReviewModal.jsx](apps/web/src/features/documents/DocumentReviewModal.jsx), added transactional `POST /api/v1/documents/:id/reject` with status guards (`ALREADY_APPROVED`, `ALREADY_REJECTED`, `DOCUMENT_REJECTED`), Swagger docs, and UI reject flow, and migrated all remaining raw `apiRequest` calls in `AuthContext.jsx` to `authApi` (`0` raw calls remain outside `api/`).
-  - Permanent Playwright E2E suite ([e2e/qa-suite.mjs](e2e/qa-suite.mjs), `npm run test:e2e`, `playwright-core` devDependency, `e2e/artifacts/` gitignored): `29/29` checks passed, `0` page errors, `0` failed requests, `0` horizontal/modal overflows across `1440×900`, `768×1024`, and `390×844` in Light & Dark modes (including 2-line PO + 2-line Invoice + `approvedBy.name`, multi-line Document save/reopen/approve, Document Reject, and Viewer RBAC hiding).
+  - Permanent Playwright E2E suite ([e2e/qa-suite.mjs](e2e/qa-suite.mjs), `npm run test:e2e`, `playwright-core` devDependency, `e2e/artifacts/` gitignored): `39/39` checks passed, `0` page errors, `0` failed requests, `0` horizontal/modal overflows across `1440×900`, `768×1024`, and `390×844` in Light & Dark modes (covering multi-line PO/Invoice/Document flows, Document Reject + read-only View, archive filters, movement/match badges, Supplier Detail PO/delivery tables, Simulation modal, `JobDetailModal` review/filter/cancel, Settings tabs, partial delivery + PO deep-link, and Viewer RBAC hiding).
   - Settings: `WarehousesTab` (Edit/Archive/Restore + default flag), `MembersTab` (inline Role & Status management + self-demote & self-suspend protection), `OrganizationTab` (Monthly Budget + Risk Thresholds), `AccountTab` (Profile Name + Notification Preferences).
+  - **Full-Codebase Deep Audit & Bug-Fix Pass (Complete):**
+    - Fixed Zod query-filter stripping across 10+ list routes (`paginationQuerySchema.passthrough()` + typed `listJobsQuerySchema`), unbreaking `includeArchived=true`, `status`, `jobType`, `supplierId`, `approvalStatus`, `entityType`, etc.
+    - Built **`JobDetailModal.jsx`**, status/job-type filter bar, live SSE sync inside the open modal, and **`POST /api/v1/jobs/:id/cancel`** (`PERMISSIONS.JOBS_CANCEL`) on `JobsPage.jsx`.
+    - Fixed `supplier-risk` worker metric alert bug (`metrics.deliveredOrders` instead of non-existent `totalDeliveries`, unified `mediumMax` default `0.5` across API/worker/UI).
+    - Fixed `invoices.routes.js` populate typo (`document.processingStatus` instead of `status`), `queue.service.js` retry outbox payload preservation, cross-tenant ID validation on invoice creation & document extraction, finalized-document guard on `completeUpload`, `fulfillmentRate` all-cancelled edge case, `simulations` ID/date-range validation + SSE emit, `recommendations` action Zod validation, `inventory` CSV date & blank sales-qty guards, and `worker` `completed` job skip.
+    - Fixed misleading badges (`InventoryPage` movement types & sales `unknown` availability, `ProductsPage` match attributes & `corrected` decision), `RecommendationReviewModal` toast typos (`deferred`/`rejected` + created PO #), `RecordDeliveryModal` remaining qty & reset, `ProductDetailModal` disabled supplier select during edit, `DocumentsPage` read-only `View` modal, `SuppliersPage` recent POs/deliveries + `Queue Refresh` button, `OverviewPage` clickable alerts + failed jobs card + `MERN + BullMQ Active` badge, `InventoryPage` / `AuthPages` `useSearchParams()`, `NotificationsPage` immediate bell badge sync, `IntelligencePages` Simulation modal + Anomaly `Dismiss` + honest Phase C copy, `AccountTab` email copy, `SettingsPage` error toast, and `swagger.js` full route coverage.
   - Updated Swagger spec for `DELETE /products/{id}/supplier-products/{offerId}` and `PATCH /inventory/balances/{id}/thresholds`; migrated last 2 auth forgot/reset calls to `authApi`.
-- [x] Backend Jest + Supertest test suite (unit helpers, RBAC, refresh-token rotation & replay detection, cross-tenant isolation, NoSQL injection defense, idempotent movements, CSV import, PO → Delivery → Metrics, Recommendation approval → Draft PO, signed document upload + magic bytes + duplicate SHA-256 + invoice approval).
+- [x] Backend Jest + Supertest test suite (`19/19` tests across `3/3` suites: unit helpers, RBAC, refresh-token rotation & replay detection, cross-tenant isolation, NoSQL injection defense, idempotent movements, CSV import, PO → Delivery → Metrics, Recommendation approval → Draft PO, signed document upload + magic bytes + duplicate SHA-256 + invoice approval, query-filter passthrough, job cancel & retry payload preservation, invoice document populate, simulation guards, and cross-tenant invoice/document checks).
 
 #### Frontend (`apps/web` — React 19 + Vite + React Router + Tailwind v4 + Recharts)
 - [x] Equal-intent **Light & Dark themes** powered by `<meta name="color-scheme">`, zero-FOUC inline script, `light-dark()` CSS tokens (with `prefers-color-scheme` fallback), native scrollbar/control theming, 2-state quick toggle in top bar, and 3-state selector (`System` / `Light` / `Dark`) in Settings.
 - [x] Accessible UI component library: native `<dialog>` modal with `showModal()`, `closedby="any"` fallback & scroll containment, `@container` responsive semantic `DataTable` with `<caption>` & `scope`, icon+text `StatusBadge`, skip link, keyboard-focus rings, `aria-live` toast notifications, and per-route document titles.
 - [x] Complete pages for Overview (KPIs + 4 Recharts charts + alerts + activity), Inventory (Balances/Alerts/Movements/Sales + Movement & CSV Import modals), Products (Catalog + Match Description & Feedback), Suppliers (Directory + Detail modal + SKU Compare), Procurement (Recommendations Review + POs + Invoices + Deliveries), Documents (Signed Upload + Manual Review/Approve + Download), Forecasting / Price Intelligence / Simulations / AI Assistant (honest pending-AI states + job queueing), Jobs, Notifications, Auth (Login/Register/Forgot/Reset), and Settings (Appearance, Organization, Warehouses, Members, Audit Logs, Account).
-- [x] Frontend Vitest + React Testing Library tests (`8/8`) for theme switching, accessible `DataTable`, `StatusBadge`, currency formatting, `PurchaseOrderDetailModal`, `InvoiceDetailModal`, `LineItemsEditor`, `hydrateLineItems`, and `DocumentReviewModal`.
+- [x] Frontend Vitest + React Testing Library tests (`9/9`) for theme switching, accessible `DataTable`, `StatusBadge`, currency formatting, `PurchaseOrderDetailModal`, `InvoiceDetailModal`, `LineItemsEditor`, `hydrateLineItems`, `DocumentReviewModal`, and `JobDetailModal`.
 
 ---
 
 ### 🔄 In Progress
-- [ ] Optional polish: upgrade `recharts` (`v2` → `v3`), address npm audit advisories, and add Zod schemas on optional `/recommendations/:id/{approve,reject,defer}` bodies.
+- [ ] Optional polish: upgrade `recharts` (`v2` → `v3`), address npm audit advisories, initialize Git repository (`git init`), and switch Redis Cloud eviction policy to `noeviction`.
 
 ---
 
@@ -75,8 +81,8 @@ We are building **MERN-first** (React, Express, Node.js, MongoDB/Mongoose, JavaS
   - *To run live against hosted Redis:* add `REDIS_URL=rediss://default:<password>@<host>:<port>` to `.env` (see `.env.example`), then run `npm run dev:all` (or `npm run dev:worker`).
 - [x] **Short-lived Redis caching** (`packages/queue/src/cache.js`, `apps/api/src/services/cache.service.js`, `apps/api/src/middleware/cacheInvalidation.js`): tenant-scoped `45s` TTL cache on `GET /api/v1/dashboard/summary` with `X-Cache: HIT | MISS | BYPASS`, optional `?refresh=true`, fail-open fallback to MongoDB, automatic post-write invalidation on mutating domain routes, and worker invalidation on terminal job states.
 - [x] **Server-Sent Events (SSE) for real-time job progress updates** (`packages/queue/src/events.js`, `apps/api/src/services/jobStream.service.js`, `GET /api/v1/jobs/stream`): single shared Redis Pub/Sub subscriber per API process (tenant-scoped channels, in-process fallback when Redis is absent), Bearer-authenticated streaming fetch client with auto-refresh & exponential reconnect (`apiEventStream`), live connection badge + accessible `<progress>` bar on `JobsPage.jsx`, and worker/outbox progress broadcasting.
+- [x] **Email delivery service (`packages/email`)**: pluggable `console` dev mode + `smtp` (**Nodemailer**) provider driven by the `notifications` BullMQ queue via transactional outbox. Branded XSS-safe HTML + plain-text templates for **password resets**, **organization invites**, and **critical stock / late-delivery alerts** (strictly honoring each user's `notificationPreferences.email` + category opt-in toggles; `devResetToken` / `temporaryPassword` remain non-production only). Scripts: `npm run test:email`.
 - [ ] Swap `LocalStorageAdapter` to AWS S3 / MinIO presigned URL adapter.
-- [ ] Email delivery service (password resets, org invites, critical alerts).
 
 #### Phase C — Python AI/ML Services (`ai-services/` — FastAPI + Pydantic + `uv`)
 - [ ] Versioned JSON Schema / OpenAPI contract sync (`Node <-> Python`) and resilient authenticated internal HTTP client (`ai-client` with timeouts, retries, circuit breakers).
@@ -112,32 +118,39 @@ Supply Sense/
 │   └── architecture.md           # MERN architecture & later BullMQ/AI extension seams
 ├── packages/
 │   ├── utils/                    # @supplysense/utils (money, inventory, dates, normalize)
-│   └── contracts/                # @supplysense/contracts (shared Zod schemas, enums, RBAC)
+│   ├── contracts/                # @supplysense/contracts (shared Zod schemas, enums, RBAC)
+│   ├── queue/                    # @supplysense/queue (11 BullMQ queues, Redis, cache, SSE events)
+│   └── email/                    # @supplysense/email (console + Nodemailer SMTP, XSS-safe templates)
+├── e2e/
+│   └── qa-suite.mjs              # Permanent Playwright E2E browser suite (39 checks)
 └── apps/
     ├── api/                      # @supplysense/api (Express.js, Mongoose, Swagger, Jest)
     │   ├── scripts/              # seed.js, sync-indexes.js
     │   ├── src/
     │   │   ├── config/           # env.js, logger.js, swagger.js
     │   │   ├── database/         # connection.js + 34 Mongoose models
-    │   │   ├── middleware/       # auth, rbac, validate, sanitize, rateLimit, errors
-    │   │   ├── services/         # storage/ (local adapter), audit, notifications, csvParser
-    │   │   ├── utils/            # AppError, asyncHandler, pagination, tokens, fileValidation
+    │   │   ├── middleware/       # auth, rbac, validate, sanitize, rateLimit, cacheInvalidation, errors
+    │   │   ├── services/         # storage/, audit, notification, queue, cache, jobStream, csvParser
+    │   │   ├── utils/            # AppError, asyncHandler, pagination, serialize, tenantGuards, tokens, fileValidation
     │   │   └── modules/          # auth, organizations, users, warehouses, products,
     │   │                         # suppliers, inventory, procurement, documents, dashboard,
     │   │                         # forecasts, anomalies, assistant, notifications, audit, jobs
     │   └── tests/                # Jest + Supertest + mongodb-memory-server replica set
+    ├── worker/                   # @supplysense/worker (outbox dispatcher + 11 BullMQ processors)
+    │   ├── src/                  # config, outbox, processors (handlers + shared lifecycle), worker.js
+    │   └── tests/                # node:test unit tests (6 tests)
     └── web/                      # @supplysense/web (React 19, Vite, Tailwind v4, Recharts)
         └── src/
-            ├── api/              # Fetch client with silent refresh rotation
-            ├── components/       # ui/ (primitives, DataTable, Modal) & layout/ (AppShell)
+            ├── api/              # Fetch client (auto refresh + SSE stream) & endpoints map
+            ├── components/       # ui/ (primitives, DataTable, Modal), LineItemsEditor, layout/
             ├── context/          # AuthContext, ThemeContext, ToastContext
-            ├── features/         # Domain feature pages (auth, dashboard, inventory, etc.)
-            ├── hooks/            # useDocumentTitle, useDebounce
+            ├── features/         # Domain pages & modals (incl. jobs/JobDetailModal.jsx)
+            ├── hooks/            # useAsyncResource, useDocumentTitle, useDebounce
             ├── utils/            # Formatting helpers
-            └── __tests__/        # Vitest + React Testing Library tests
+            └── __tests__/        # Vitest + React Testing Library tests (9 tests)
 ```
 
-> Note: `apps/worker/`, `ai-services/`, `infrastructure/`, and `datasets/` are intentionally omitted until their respective phases begin.
+> Note: `ai-services/`, `infrastructure/`, and `datasets/` are intentionally omitted until Phase C / Phase D begin.
 
 ---
 
@@ -185,7 +198,12 @@ npm run dev
 
 ### 5. Run Tests & Production Build
 ```bash
-npm run test:api   # Jest + Supertest against mongodb-memory-server replica set
-npm run test:web   # Vitest + React Testing Library
-npm run build      # Vite production build for apps/web
+npm run lint        # Syntax check across email, queue, worker, api, and web
+npm run test:email  # Email templates, console & SMTP socket tests (4 tests)
+npm run test:queue  # BullMQ queue/cache/event helpers (7 tests)
+npm run test:worker # Outbox dispatcher & processor lifecycle tests (6 tests)
+npm run test:api    # Jest + Supertest against mongodb-memory-server replica set (19 tests)
+npm run test:web    # Vitest + React Testing Library (9 tests)
+npm run build       # Vite production build for apps/web
+npm run test:e2e    # Playwright headless Chrome E2E suite (39 checks)
 ```

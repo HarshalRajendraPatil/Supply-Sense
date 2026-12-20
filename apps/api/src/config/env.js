@@ -11,6 +11,8 @@ const envSchema = z.object({
   REDIS_URL: z.string().min(1).optional(),
   OUTBOX_MAX_ATTEMPTS: z.coerce.number().int().min(1).max(20).default(5),
   DASHBOARD_CACHE_TTL_SECONDS: z.coerce.number().int().min(0).max(3600).default(45),
+  EMAIL_DRIVER: z.enum(['console', 'smtp']).optional(),
+  SMTP_HOST: z.string().min(1).optional(),
   JWT_ACCESS_SECRET: z
     .string()
     .min(16, 'JWT_ACCESS_SECRET must be at least 16 characters')

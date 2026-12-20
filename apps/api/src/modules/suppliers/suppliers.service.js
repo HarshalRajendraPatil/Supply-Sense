@@ -58,8 +58,11 @@ export async function recomputeSupplierMetrics(organizationId, supplierId, sessi
       : null;
   const lateDeliveryRate =
     deliveredOrders > 0 ? Number((lateOrders / deliveredOrders).toFixed(4)) : null;
+  const activeOrders = totalOrders - cancelledOrders;
   const fulfillmentRate =
-    totalOrders > 0 ? Number((Math.min(deliveredOrders, totalOrders - cancelledOrders) / Math.max(1, totalOrders - cancelledOrders)).toFixed(4)) : null;
+    activeOrders > 0
+      ? Number((Math.min(deliveredOrders, activeOrders) / activeOrders).toFixed(4))
+      : null;
 
   const opts = { upsert: true, new: true, setDefaultsOnInsert: true, ...(session ? { session } : {}) };
 

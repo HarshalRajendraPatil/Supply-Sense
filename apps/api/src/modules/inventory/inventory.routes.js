@@ -203,6 +203,7 @@ router.post(
     const warehouseByName = new Map(warehouses.map((w) => [w.name.toLowerCase(), w._id]));
 
     let imported = 0;
+    let duplicates = 0;
     let skipped = 0;
     const errors = [];
 
@@ -229,8 +230,15 @@ router.post(
         skipped += 1;
         continue;
       }
-      if (!Number.isFinite(qty) || qty <= 0) {
+      if (String(qtyRaw).trim() === '' || !Number.isFinite(qty) || qty <= 0) {
         errors.push({ row: rowNum, message: `Invalid quantity: ${qtyRaw}` });
+        skipped += 1;
+        continue;
+      }
+
+      const occurredAt = row.date ? new Date(row.date) : new Date();
+      if (Number.isNaN(occurredAt.getTime())) {
+        errors.push({ row: rowNum, message: `Invalid date format: ${row.date}` });
         skipped += 1;
         continue;
       }
@@ -240,7 +248,7 @@ router.post(
         `csv-inv-${req.file.originalname}-${rowNum}-${sku}-${whKey}-${qty}-${row.date || ''}`;
 
       try {
-        await recordInventoryMovement({
+        const result = await recordInventoryMovement({
           organizationId: req.tenant.organizationId,
           warehouseId: String(warehouseId),
           productId: String(productId),
@@ -253,10 +261,11 @@ router.post(
           idempotencyKey,
           notes: row.notes || 'Imported from CSV/XLSX',
           createdByUserId: req.user.id,
-          occurredAt: row.date ? new Date(row.date) : new Date(),
+          occurredAt,
           correlationId: req.correlationId,
         });
-        imported += 1;
+        if (result.duplicate) duplicates += 1;
+        else imported += 1;
       } catch (err) {
         errors.push({ row: rowNum, message: err.message });
         skipped += 1;
@@ -266,6 +275,7 @@ router.post(
     return res.json({
       totalRows: rows.length,
       imported,
+      duplicates,
       skipped,
       errors: errors.slice(0, 50),
     });
@@ -386,7 +396,7 @@ router.post(
       const warehouseId =
         warehouseByCode.get(normalizeSku(whKey)) || warehouseByName.get(whKey.toLowerCase());
 
-      if (!productId || !warehouseId || !Number.isFinite(qty) || qty < 0 || !dateStr) {
+      if (!productId || !warehouseId || String(qtyRaw).trim() === '' || !Number.isFinite(qty) || qty < 0 || !dateStr) {
         errors.push({ row: rowNum, message: `Invalid sales row (SKU=${sku}, warehouse=${whKey}, date=${dateStr}, qty=${qtyRaw})` });
         skipped += 1;
         continue;

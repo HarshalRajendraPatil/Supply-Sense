@@ -32,6 +32,7 @@ export function NotificationsPage() {
   async function markRead(id) {
     try {
       await notificationsApi.markRead(id);
+      window.dispatchEvent(new Event('ss:notifications-changed'));
       load();
     } catch (err) {
       toast.error(err.message);
@@ -42,6 +43,7 @@ export function NotificationsPage() {
     try {
       await notificationsApi.markAllRead();
       toast.success('All notifications marked read');
+      window.dispatchEvent(new Event('ss:notifications-changed'));
       load();
     } catch (err) {
       toast.error(err.message);

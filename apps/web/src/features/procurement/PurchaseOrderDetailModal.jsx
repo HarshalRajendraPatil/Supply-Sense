@@ -27,7 +27,7 @@ export function PurchaseOrderDetailModal({ po, timezone = 'Asia/Kolkata', onClos
 
           <DataTable
             caption="Purchase order line items"
-            rowKey={(r) => r._id || r.description}
+            rowKey={(r, idx) => r._id || `${r.description}-${idx}`}
             columns={[
               {
                 key: 'description',

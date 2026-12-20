@@ -13,6 +13,7 @@
   "dependencies": {
     "@supplysense/api": "*",
     "@supplysense/contracts": "*",
+    "@supplysense/email": "*",
     "@supplysense/queue": "*",
     "@supplysense/utils": "*",
     "bullmq": "^5.34.3",

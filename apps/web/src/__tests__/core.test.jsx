@@ -9,6 +9,7 @@ import { StatusBadge } from '../components/ui/primitives.jsx';
 import { PurchaseOrderDetailModal } from '../features/procurement/PurchaseOrderDetailModal.jsx';
 import { InvoiceDetailModal } from '../features/procurement/InvoiceDetailModal.jsx';
 import { DocumentReviewModal } from '../features/documents/DocumentReviewModal.jsx';
+import { JobDetailModal } from '../features/jobs/JobDetailModal.jsx';
 import {
   createEmptyLineItem,
   hydrateLineItems,
@@ -197,26 +198,29 @@ describe('Frontend core components & theme system', () => {
 
     render(
       <ToastProvider>
-        <DocumentReviewModal
-          doc={{
-            id: 'doc-1',
-            originalFileName: 'multi-bill.pdf',
-            supplierId: 's1',
-            extraction: {
-              invoiceNumber: 'INV-DOC-99',
-              currency: 'INR',
-              lineItems: [
-                { description: 'Relay 40A', quantity: 2, unitPriceMinor: 10000, taxPercent: 18 },
-                { description: 'Valve 24V', quantity: 3, unitPriceMinor: 5000, taxPercent: 12 },
-              ],
-            },
-          }}
-          suppliers={[{ id: 's1', name: 'Apex Industrial' }]}
-          products={[]}
-          canApprove
-          onClose={vi.fn()}
-          onUpdated={vi.fn()}
-        />
+        <MemoryRouter>
+          <DocumentReviewModal
+            doc={{
+              id: 'doc-1',
+              originalFileName: 'multi-bill.pdf',
+              processingStatus: 'awaiting_review',
+              supplierId: 's1',
+              extraction: {
+                invoiceNumber: 'INV-DOC-99',
+                currency: 'INR',
+                lineItems: [
+                  { description: 'Relay 40A', quantity: 2, unitPriceMinor: 10000, taxPercent: 18 },
+                  { description: 'Valve 24V', quantity: 3, unitPriceMinor: 5000, taxPercent: 12 },
+                ],
+              },
+            }}
+            suppliers={[{ id: 's1', name: 'Apex Industrial' }]}
+            products={[]}
+            canApprove
+            onClose={vi.fn()}
+            onUpdated={vi.fn()}
+          />
+        </MemoryRouter>
       </ToastProvider>,
     );
 
@@ -225,5 +229,70 @@ describe('Frontend core components & theme system', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Reject Document' }));
     expect(screen.getByLabelText('Rejection Reason (optional)')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Confirm Reject' })).toBeInTheDocument();
+  });
+
+  test('JobDetailModal renders metadata, progress, entity link, and Retry/Cancel actions', () => {
+    HTMLDialogElement.prototype.showModal = function () { this.open = true; };
+    HTMLDialogElement.prototype.close = function () { this.open = false; };
+    const onRetry = vi.fn();
+    const onCancel = vi.fn();
+
+    const { rerender } = render(
+      <MemoryRouter>
+        <JobDetailModal
+          job={{
+            id: 'job-1',
+            jobType: 'demand_forecasting',
+            status: 'failed',
+            stage: 'failed',
+            progress: 40,
+            attemptCount: 3,
+            errorCode: 'TIMEOUT',
+            safeMessage: 'Worker timed out cleanly.',
+            correlationId: 'corr-123',
+            entityType: 'supplier',
+            entityId: 'sup-42',
+            createdAt: '2026-12-20T10:00:00.000Z',
+            startedAt: '2026-12-20T10:00:01.000Z',
+            completedAt: '2026-12-20T10:00:03.500Z',
+          }}
+          canRetry
+          canCancel
+          onRetry={onRetry}
+          onCancel={onCancel}
+          onClose={vi.fn()}
+        />
+      </MemoryRouter>,
+    );
+
+    expect(screen.getByText('Job: Demand Forecasting')).toBeInTheDocument();
+    expect(screen.getByText('TIMEOUT')).toBeInTheDocument();
+    expect(screen.getByText('2.50 s')).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: /Inspect Supplier/i })).toHaveAttribute('href', '/suppliers/sup-42');
+    fireEvent.click(screen.getByRole('button', { name: 'Retry Job' }));
+    expect(onRetry).toHaveBeenCalledWith('job-1');
+
+    rerender(
+      <MemoryRouter>
+        <JobDetailModal
+          job={{
+            id: 'job-2',
+            jobType: 'simulation_backtest',
+            status: 'queued',
+            stage: 'outbox_pending',
+            progress: 0,
+            attemptCount: 0,
+            safeMessage: 'Queued.',
+          }}
+          canRetry
+          canCancel
+          onRetry={onRetry}
+          onCancel={onCancel}
+          onClose={vi.fn()}
+        />
+      </MemoryRouter>,
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel Job' }));
+    expect(onCancel).toHaveBeenCalledWith('job-2');
   });
 });

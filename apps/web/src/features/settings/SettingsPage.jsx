@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { PERMISSIONS } from '@supplysense/contracts';
 import { auditApi, orgApi, warehousesApi } from '../../api/endpoints.js';
 import { useAuth } from '../../context/AuthContext.jsx';
+import { useToast } from '../../context/ToastContext.jsx';
 import { useDocumentTitle } from '../../hooks/useDocumentTitle.js';
 import { formatDateTime, humanizeLabel } from '../../utils/format.js';
 import { DataTable, PageHeader, Tabs } from '../../components/ui/index.js';
@@ -14,6 +15,7 @@ import { AccountTab } from './AccountTab.jsx';
 export function SettingsPage() {
   useDocumentTitle('Settings');
   const { organization, can } = useAuth();
+  const toast = useToast();
   const [activeTab, setActiveTab] = useState('appearance');
   const [showArchivedWh, setShowArchivedWh] = useState(false);
   const [state, setState] = useState({ warehouses: [], members: [], auditLogs: [] });
@@ -30,8 +32,10 @@ export function SettingsPage() {
         members: mRes?.items || [],
         auditLogs: aRes?.items || [],
       });
-    } catch {}
-  }, [can, showArchivedWh]);
+    } catch (err) {
+      toast.error(err.message);
+    }
+  }, [can, showArchivedWh, toast]);
 
   useEffect(() => {
     loadData();

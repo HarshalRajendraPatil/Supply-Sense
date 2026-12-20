@@ -8,7 +8,9 @@ export function createWorkerLogger(level = process.env.LOG_LEVEL || 'info') {
       paths: [
         'REDIS_URL',
         'MONGODB_URI',
+        'SMTP_PASS',
         '*.password',
+        '*.pass',
         '*.token',
         '*.secret',
         'password',

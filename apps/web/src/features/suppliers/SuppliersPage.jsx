@@ -1,19 +1,20 @@
 import { useCallback, useEffect, useState } from 'react';
-import { useParams } from 'react-router-dom';
+import { useNavigate, useParams } from 'react-router-dom';
 import { Pencil, Plus, RefreshCw, Scale, Search } from 'lucide-react';
 import { PERMISSIONS } from '@supplysense/contracts';
 import { productsApi, suppliersApi } from '../../api/endpoints.js';
 import { useAuth } from '../../context/AuthContext.jsx';
 import { useToast } from '../../context/ToastContext.jsx';
 import { useDocumentTitle } from '../../hooks/useDocumentTitle.js';
-import { formatCurrency } from '../../utils/format.js';
+import { formatCurrency, formatDate } from '../../utils/format.js';
 import { Button, Card, DataTable, Field, Modal, PageHeader, Select, StatusBadge, Input } from '../../components/ui/index.js';
 import { SupplierFormModal } from './SupplierFormModal.jsx';
 
 export function SuppliersPage() {
   useDocumentTitle('Suppliers');
   const { id: routeSupplierId } = useParams();
-  const { can } = useAuth();
+  const navigate = useNavigate();
+  const { organization, can } = useAuth();
   const toast = useToast();
   const [suppliers, setSuppliers] = useState([]);
   const [products, setProducts] = useState([]);
@@ -74,6 +75,24 @@ export function SuppliersPage() {
     }
   }
 
+  async function queueSupplierMetricsRefresh(supplierId) {
+    try {
+      const res = await suppliersApi.refreshMetricsAsync(supplierId);
+      toast.info(
+        res.dispatchMode === 'outbox_bullmq'
+          ? 'Async metrics refresh queued via BullMQ (track live on Jobs page)'
+          : 'Async metrics refresh saved in outbox',
+      );
+    } catch (err) {
+      toast.error(err.message);
+    }
+  }
+
+  function closeDetailModal() {
+    setSelectedSupplier(null);
+    if (routeSupplierId) navigate('/suppliers', { replace: true });
+  }
+
   async function runCompare(prodId) {
     if (!prodId) return;
     try {
@@ -86,8 +105,10 @@ export function SuppliersPage() {
 
   function deriveRiskBadge(m) {
     if (!m || m.deliveredOrders < 3) return 'insufficient_data';
-    if ((m.lateDeliveryRate || 0) > 0.5) return 'high';
-    if ((m.lateDeliveryRate || 0) >= 0.2) return 'medium';
+    const lowMax = organization?.settings?.riskThresholds?.lowMax ?? 0.2;
+    const mediumMax = organization?.settings?.riskThresholds?.mediumMax ?? 0.5;
+    if ((m.lateDeliveryRate || 0) > mediumMax) return 'high';
+    if ((m.lateDeliveryRate || 0) >= lowMax) return 'medium';
     return 'low';
   }
 
@@ -169,16 +190,21 @@ export function SuppliersPage() {
 
       <SupplierFormModal open={formOpen} onClose={() => setFormOpen(false)} supplier={editingSupplier} onSuccess={loadData} />
 
-      <Modal open={Boolean(selectedSupplier)} onClose={() => setSelectedSupplier(null)} title={selectedSupplier?.supplier?.name || 'Supplier Details'} size="lg">
+      <Modal open={Boolean(selectedSupplier)} onClose={closeDetailModal} title={selectedSupplier?.supplier?.name || 'Supplier Details'} size="lg">
         {selectedSupplier && (
           <div className="space-y-5">
             <div className="flex flex-wrap justify-end gap-2">
               <Button size="sm" variant="secondary" onClick={() => refreshSupplierMetrics(selectedSupplier.supplier.id)}>
                 <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
-                Recompute Metrics
+                Recompute Now
               </Button>
               {can(PERMISSIONS.SUPPLIERS_WRITE) && (
-                <Button size="sm" onClick={() => { setEditingSupplier(selectedSupplier.supplier); setSelectedSupplier(null); setFormOpen(true); }}>
+                <Button size="sm" variant="subtle" onClick={() => queueSupplierMetricsRefresh(selectedSupplier.supplier.id)}>
+                  Queue Refresh
+                </Button>
+              )}
+              {can(PERMISSIONS.SUPPLIERS_WRITE) && (
+                <Button size="sm" onClick={() => { setEditingSupplier(selectedSupplier.supplier); closeDetailModal(); setFormOpen(true); }}>
                   <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
                   Edit Supplier
                 </Button>
@@ -218,6 +244,35 @@ export function SuppliersPage() {
                 ]}
                 rows={selectedSupplier.productsSupplied || []}
                 emptyMessage="No supplier-product offers linked yet. Link them from Products → click a SKU."
+              />
+            </div>
+            <div>
+              <h2 className="text-sm font-semibold mb-2">Recent Purchase Orders</h2>
+              <DataTable
+                caption="Recent purchase orders for supplier"
+                columns={[
+                  { key: 'orderNumber', label: 'PO #', render: (r) => <span className="font-mono-data text-xs">{r.orderNumber}</span> },
+                  { key: 'orderDate', label: 'Ordered', render: (r) => formatDate(r.orderDate, organization?.timezone) },
+                  { key: 'promisedDeliveryDate', label: 'Promised', render: (r) => formatDate(r.promisedDeliveryDate, organization?.timezone) },
+                  { key: 'totalAmountMinor', label: 'Total', align: 'right', render: (r) => formatCurrency(r.totalAmountMinor, r.currency) },
+                  { key: 'status', label: 'Status', render: (r) => <StatusBadge status={r.status} /> },
+                ]}
+                rows={selectedSupplier.recentOrders || []}
+                emptyMessage="No purchase orders recorded for this supplier yet."
+              />
+            </div>
+            <div>
+              <h2 className="text-sm font-semibold mb-2">Recent Deliveries</h2>
+              <DataTable
+                caption="Recent deliveries for supplier"
+                columns={[
+                  { key: 'promisedDeliveryDate', label: 'Promised', render: (r) => formatDate(r.promisedDeliveryDate, organization?.timezone) },
+                  { key: 'actualDeliveryDate', label: 'Actual', render: (r) => formatDate(r.actualDeliveryDate, organization?.timezone) },
+                  { key: 'delayDays', label: 'Delay', align: 'right', render: (r) => `${r.delayDays || 0}d` },
+                  { key: 'deliveryStatus', label: 'Status', render: (r) => <StatusBadge status={r.deliveryStatus} /> },
+                ]}
+                rows={selectedSupplier.recentDeliveries || []}
+                emptyMessage="No deliveries recorded for this supplier yet."
               />
             </div>
           </div>

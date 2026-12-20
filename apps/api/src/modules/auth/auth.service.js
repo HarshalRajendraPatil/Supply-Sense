@@ -13,6 +13,7 @@ import {
   Warehouse,
 } from '../../database/models/index.js';
 import { recordAuditLog } from '../../services/audit.service.js';
+import { queueTransactionalEmail } from '../../services/notification.service.js';
 import { badRequest, conflict, unauthorized } from '../../utils/AppError.js';
 import { toPublicOrganization, toPublicUser } from '../../utils/serialize.js';
 import {
@@ -284,18 +285,38 @@ export async function createPasswordResetRequest(rawEmail) {
       tokenHash: sha256Hex(rawToken),
       expiresAt: new Date(Date.now() + 60 * 60 * 1000),
     });
+
+    const membership = await OrganizationMember.findOne({ userId: user._id, status: 'active' })
+      .sort({ createdAt: 1 })
+      .lean();
+    if (membership) {
+      const resetBase = String(env.frontendOrigins[0] || 'http://localhost:5173').replace(/\/$/, '');
+      const resetUrl = `${resetBase}/reset-password?token=${encodeURIComponent(rawToken)}`;
+      await queueTransactionalEmail({
+        organizationId: membership.organizationId,
+        emailTemplate: 'password_reset',
+        to: user.email,
+        templateData: {
+          name: user.name,
+          resetUrl,
+          expiresMinutes: 60,
+        },
+        requestedByUserId: user._id,
+      }).catch(() => {});
+    }
+
     if (env.allowDevResetToken) {
       devResetToken = rawToken;
     }
   }
 
   return {
-    message: 'If an active account matches that email, a password reset link has been prepared.',
+    message: 'If an active account matches that email, a password reset link has been queued.',
     ...(devResetToken
       ? {
           devResetToken,
           devNote:
-            'Returned only in non-production because email delivery is deferred to a later phase.',
+            'Returned only in non-production for easy testing; the reset email has also been queued.',
         }
       : {}),
   };

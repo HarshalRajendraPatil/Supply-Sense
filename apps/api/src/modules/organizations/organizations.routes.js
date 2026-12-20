@@ -9,12 +9,14 @@ import {
   updateOrganizationSchema,
 } from '@supplysense/contracts';
 import { normalizeEmail } from '@supplysense/utils';
+import { env } from '../../config/env.js';
 import { withTransaction } from '../../database/connection.js';
 import { Organization, OrganizationMember, User } from '../../database/models/index.js';
 import { authenticate } from '../../middleware/auth.js';
 import { requirePermission } from '../../middleware/rbac.js';
 import { validate } from '../../middleware/validate.js';
 import { recordAuditLog } from '../../services/audit.service.js';
+import { queueTransactionalEmail } from '../../services/notification.service.js';
 import { badRequest, conflict, notFound } from '../../utils/AppError.js';
 import { asyncHandler } from '../../utils/asyncHandler.js';
 import { generateOpaqueToken } from '../../utils/tokens.js';
@@ -184,6 +186,24 @@ router.post(
       return { user, membership, tempPasswordIssued };
     });
 
+    const org = await Organization.findById(req.tenant.organizationId).select('name').lean();
+    const loginBase = String(env.frontendOrigins[0] || 'http://localhost:5173').replace(/\/$/, '');
+    await queueTransactionalEmail({
+      organizationId: req.tenant.organizationId,
+      emailTemplate: 'org_invite',
+      to: result.user.email,
+      templateData: {
+        recipientName: result.user.name,
+        organizationName: org?.name || 'SupplySense',
+        inviterName: req.user.name,
+        role: result.membership.role,
+        loginUrl: `${loginBase}/login`,
+        temporaryPassword: result.tempPasswordIssued,
+      },
+      correlationId: req.correlationId,
+      requestedByUserId: req.user.id,
+    }).catch(() => {});
+
     return res.status(201).json({
       member: {
         id: String(result.membership._id),
@@ -195,10 +215,10 @@ router.post(
           email: result.user.email,
         },
       },
-      ...(result.tempPasswordIssued
+      ...(result.tempPasswordIssued && !env.isProduction
         ? {
             temporaryPassword: result.tempPasswordIssued,
-            note: 'Email invites are deferred; share this temporary password securely.',
+            note: 'Returned only in non-production for easy testing; the invite email has also been queued.',
           }
         : {}),
     });

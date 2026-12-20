@@ -11,7 +11,7 @@ const PREF_LABELS = [
   ['documentEvents', 'Document review & failure alerts'],
   ['recommendations', 'Pending purchase recommendation alerts'],
   ['inApp', 'In-app notifications'],
-  ['email', 'Email notifications (delivery unlocks in a later phase)'],
+  ['email', 'Email notifications (delivered via background notifications queue)'],
 ];
 
 export function AccountTab() {

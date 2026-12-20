@@ -12,7 +12,7 @@ import { authenticate } from '../../middleware/auth.js';
 import { requirePermission } from '../../middleware/rbac.js';
 import { validate } from '../../middleware/validate.js';
 import { recordAuditLog } from '../../services/audit.service.js';
-import { createNotification } from '../../services/notification.service.js';
+import { createNotificationWithMeta, queueAlertEmail } from '../../services/notification.service.js';
 import { badRequest, notFound } from '../../utils/AppError.js';
 import { assertAllExistInOrg } from '../../utils/tenantGuards.js';
 import { asyncHandler } from '../../utils/asyncHandler.js';
@@ -152,10 +152,11 @@ router.post(
       );
 
       // Optionally post atomic inventory receipts in the same transaction
+      const pendingAlerts = [];
       if (req.body.receiveIntoInventory && !req.body.isCancelled) {
         for (const item of req.body.deliveredItems) {
           if (item.quantityDelivered <= 0) continue;
-          await applyStockMovementInSession(
+          const moveResult = await applyStockMovementInSession(
             {
               organizationId: req.tenant.organizationId,
               warehouseId: String(po.warehouseId),
@@ -172,6 +173,7 @@ router.post(
             },
             session,
           );
+          if (moveResult?.pendingEmailAlert) pendingAlerts.push(moveResult.pendingEmailAlert);
         }
       }
 
@@ -182,18 +184,17 @@ router.post(
       );
 
       if (delivery.isLate) {
-        await createNotification(
-          {
-            organizationId: req.tenant.organizationId,
-            type: 'supplier_risk',
-            severity: delivery.delayDays >= 5 ? 'critical' : 'warning',
-            title: `Late Delivery: ${po.orderNumber}`,
-            message: `Delivery arrived ${delivery.delayDays} day(s) after promised date (grace period: ${graceDays}d).`,
-            link: `/suppliers/${po.supplierId}`,
-            dedupeKey: `late_delivery:${po._id}`,
-          },
-          session,
-        );
+        const lateAlertPayload = {
+          organizationId: req.tenant.organizationId,
+          type: 'supplier_risk',
+          severity: delivery.delayDays >= 5 ? 'critical' : 'warning',
+          title: `Late Delivery: ${po.orderNumber}`,
+          message: `Delivery arrived ${delivery.delayDays} day(s) after promised date (grace period: ${graceDays}d).`,
+          link: `/suppliers/${po.supplierId}`,
+          dedupeKey: `late_delivery:${po._id}`,
+        };
+        const { created } = await createNotificationWithMeta(lateAlertPayload, session);
+        if (created) pendingAlerts.push({ ...lateAlertPayload, correlationId: req.correlationId });
       }
 
       await recordAuditLog(
@@ -214,8 +215,13 @@ router.post(
         session,
       );
 
-      return { delivery, supplierMetrics: updatedMetrics };
+      return { delivery, supplierMetrics: updatedMetrics, pendingAlerts };
     });
+
+    // Queue alert emails strictly AFTER MongoDB transaction commits
+    for (const alert of result.pendingAlerts) {
+      await queueAlertEmail(alert);
+    }
 
     return res.status(201).json({
       delivery: { ...result.delivery.toObject(), id: String(result.delivery._id) },

@@ -7,12 +7,13 @@ import {
   updateInvoiceApprovalSchema,
 } from '@supplysense/contracts';
 import { escapeRegExp, normalizeDocumentIdentifier } from '@supplysense/utils';
-import { Invoice, PurchaseOrder, Supplier } from '../../database/models/index.js';
+import { Document, Invoice, Product, PurchaseOrder, Supplier } from '../../database/models/index.js';
 import { authenticate } from '../../middleware/auth.js';
 import { requirePermission } from '../../middleware/rbac.js';
 import { validate } from '../../middleware/validate.js';
 import { recordAuditLog } from '../../services/audit.service.js';
 import { badRequest, conflict, notFound } from '../../utils/AppError.js';
+import { assertAllExistInOrg } from '../../utils/tenantGuards.js';
 import { asyncHandler } from '../../utils/asyncHandler.js';
 import { buildPaginatedResponse } from '../../utils/pagination.js';
 import { computeLineItemsTotals } from './procurement.service.js';
@@ -83,6 +84,19 @@ router.post(
       if (!po) throw notFound('Purchase order not found in organization');
     }
 
+    if (req.body.documentId) {
+      const doc = await Document.findOne({
+        _id: req.body.documentId,
+        organizationId: req.tenant.organizationId,
+      }).lean();
+      if (!doc) throw notFound('Document not found in organization');
+    }
+
+    const lineProductIds = req.body.lineItems.map((i) => i.productId).filter(Boolean);
+    if (lineProductIds.length > 0) {
+      await assertAllExistInOrg(Product, req.tenant.organizationId, lineProductIds, 'product');
+    }
+
     const normalizedInvoiceNumber = normalizeDocumentIdentifier(req.body.invoiceNumber);
     const existing = await Invoice.findOne({
       organizationId: req.tenant.organizationId,
@@ -142,7 +156,7 @@ router.get(
     })
       .populate('supplierId', 'name code email phone')
       .populate('purchaseOrderId', 'orderNumber status')
-      .populate('documentId', 'originalFileName documentType status')
+      .populate('documentId', 'originalFileName documentType processingStatus')
       .populate('approvedByUserId', 'name email')
       .populate('lineItems.productId', 'sku canonicalName baseUnit')
       .lean();

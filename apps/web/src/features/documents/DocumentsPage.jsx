@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { Download, FileEdit, Upload } from 'lucide-react';
+import { Download, Eye, FileEdit, Upload } from 'lucide-react';
 import { DOCUMENT_TYPES, PERMISSIONS } from '@supplysense/contracts';
 import { documentsApi, productsApi, suppliersApi } from '../../api/endpoints.js';
 import { useAuth } from '../../context/AuthContext.jsx';
@@ -128,7 +128,7 @@ export function DocumentsPage() {
           },
           { key: 'documentType', label: 'Type', render: (r) => humanizeLabel(r.documentType) },
           { key: 'supplier', label: 'Supplier', render: (r) => r.supplier?.name || '—' },
-          { key: 'fileSize', label: 'Size', align: 'right', render: (r) => formatFileSize(r.fileSize) },
+          { key: 'fileSize', label: 'Size', align: 'right', render: (r) => <span className="whitespace-nowrap">{formatFileSize(r.fileSize)}</span> },
           { key: 'processingStatus', label: 'Status', render: (r) => <StatusBadge status={r.processingStatus} /> },
           { key: 'createdAt', label: 'Uploaded', render: (r) => formatDateTime(r.createdAt, organization?.timezone) },
           {
@@ -145,10 +145,15 @@ export function DocumentsPage() {
                 >
                   <Download className="h-3.5 w-3.5" aria-hidden="true" />
                 </Button>
-                {!['completed', 'rejected'].includes(r.processingStatus) && can(PERMISSIONS.DOCUMENTS_WRITE) && (
+                {!['completed', 'rejected'].includes(r.processingStatus) && can(PERMISSIONS.DOCUMENTS_WRITE) ? (
                   <Button size="sm" variant="secondary" onClick={() => setReviewDoc(r)}>
                     <FileEdit className="h-3.5 w-3.5" aria-hidden="true" />
                     Review
+                  </Button>
+                ) : (
+                  <Button size="sm" variant="ghost" onClick={() => setReviewDoc(r)}>
+                    <Eye className="h-3.5 w-3.5" aria-hidden="true" />
+                    View
                   </Button>
                 )}
               </div>
@@ -195,6 +200,7 @@ export function DocumentsPage() {
         products={products}
         defaultCurrency={organization?.defaultCurrency || 'INR'}
         canApprove={can(PERMISSIONS.DOCUMENTS_APPROVE)}
+        readOnly={!can(PERMISSIONS.DOCUMENTS_WRITE)}
         onClose={() => setReviewDoc(null)}
         onUpdated={loadDocs}
       />

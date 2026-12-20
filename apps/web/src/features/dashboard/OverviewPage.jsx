@@ -99,7 +99,7 @@ export function OverviewPage() {
               borderColor: 'var(--info-border)',
             }}
           >
-            MERN Phase Active
+            MERN + BullMQ Active
           </span>
         }
       />
@@ -290,9 +290,10 @@ export function OverviewPage() {
           </div>
           <div className="space-y-2.5">
             {(alerts.lowStock || []).map((item) => (
-              <div
+              <Link
                 key={`${item.sku}-${item.warehouse}`}
-                className="flex items-center justify-between gap-3 rounded-lg border px-3 py-2.5"
+                to={`/inventory?sku=${encodeURIComponent(item.sku || '')}`}
+                className="flex items-center justify-between gap-3 rounded-lg border px-3 py-2.5 no-underline hover:opacity-90 transition-opacity"
                 style={{ borderColor: 'var(--border-subtle)', background: 'var(--bg-subtle)' }}
               >
                 <div className="min-w-0">
@@ -304,8 +305,26 @@ export function OverviewPage() {
                   </p>
                 </div>
                 <StatusBadge status={item.stockStatus} />
-              </div>
+              </Link>
             ))}
+            {(alerts.failedJobsCount || 0) > 0 && (
+              <div
+                className="flex items-center justify-between gap-3 rounded-lg border px-3 py-2.5"
+                style={{ borderColor: 'var(--danger-border)', background: 'var(--danger-bg)' }}
+              >
+                <div>
+                  <p className="text-sm font-medium m-0" style={{ color: 'var(--danger-text)' }}>
+                    {alerts.failedJobsCount} failed background job(s)
+                  </p>
+                  <p className="text-xs m-0" style={{ color: 'var(--danger-text)', opacity: 0.85 }}>
+                    Review error details and retry eligible jobs
+                  </p>
+                </div>
+                <Link to="/jobs?status=failed" className="text-xs font-semibold underline shrink-0" style={{ color: 'var(--danger-text)' }}>
+                  Review jobs
+                </Link>
+              </div>
+            )}
             {(alerts.highRiskSuppliers || []).map((sup) => (
               <div
                 key={sup.supplierId}

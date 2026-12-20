@@ -1,5 +1,6 @@
 import express from 'express';
 import mongoose from 'mongoose';
+import { resolveEmailDriver } from '@supplysense/email';
 import { env } from '../config/env.js';
 import { invalidateDashboardOnWrite } from '../middleware/cacheInvalidation.js';
 
@@ -45,6 +46,7 @@ export function createV1Router() {
       database: dbReady ? 'connected' : 'disconnected',
       queue: env.queueConfigured ? 'configured' : 'not_configured',
       cache: env.queueConfigured && env.DASHBOARD_CACHE_TTL_SECONDS > 0 ? 'configured' : 'disabled',
+      email: resolveEmailDriver(env),
       pendingSubsystems,
       timestamp: new Date().toISOString(),
     });
@@ -56,7 +58,7 @@ export function createV1Router() {
   v1.use('/users', usersRoutes);
 
   // Core catalog & operations (writes invalidate tenant dashboard cache)
-  v1.use('/warehouses', warehousesRoutes);
+  v1.use('/warehouses', invalidateDashboardOnWrite, warehousesRoutes);
   v1.use('/products', invalidateDashboardOnWrite, productsRoutes);
   v1.use('/suppliers', invalidateDashboardOnWrite, suppliersRoutes);
   v1.use('/inventory', invalidateDashboardOnWrite, inventoryRoutes);

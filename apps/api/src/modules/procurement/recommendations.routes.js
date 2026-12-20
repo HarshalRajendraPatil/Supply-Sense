@@ -6,6 +6,7 @@ import {
   objectIdSchema,
   paginationQuerySchema,
   PERMISSIONS,
+  recommendationActionBodySchema,
   recommendationDecisionSchema,
 } from '@supplysense/contracts';
 import { OUTBOX_EVENT_TYPES, QUEUES } from '@supplysense/queue';
@@ -362,18 +363,21 @@ async function handleDecision(req, res, forcedDecision) {
 router.post(
   '/:id/approve',
   requirePermission(PERMISSIONS.RECOMMENDATIONS_APPROVE),
+  validate(recommendationActionBodySchema),
   asyncHandler((req, res) => handleDecision(req, res, 'approved')),
 );
 
 router.post(
   '/:id/reject',
   requirePermission(PERMISSIONS.RECOMMENDATIONS_APPROVE),
+  validate(recommendationActionBodySchema),
   asyncHandler((req, res) => handleDecision(req, res, 'rejected')),
 );
 
 router.post(
   '/:id/defer',
   requirePermission(PERMISSIONS.RECOMMENDATIONS_APPROVE),
+  validate(recommendationActionBodySchema),
   asyncHandler((req, res) => handleDecision(req, res, 'deferred')),
 );
 

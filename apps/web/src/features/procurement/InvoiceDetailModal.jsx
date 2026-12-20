@@ -53,7 +53,7 @@ export function InvoiceDetailModal({
 
           <DataTable
             caption="Invoice line items"
-            rowKey={(r) => r._id || r.description}
+            rowKey={(r, idx) => r._id || `${r.description}-${idx}`}
             columns={[
               {
                 key: 'description',
@@ -109,7 +109,7 @@ export function InvoiceDetailModal({
             </Card>
           </div>
 
-          {canApprove && invoice.approvalStatus === 'pending_review' && (
+          {canApprove && ['pending_review', 'duplicate_flagged'].includes(invoice.approvalStatus) && (
             <div className="flex justify-end gap-2 pt-2 border-t" style={{ borderColor: 'var(--border-subtle)' }}>
               <Button
                 variant="danger"

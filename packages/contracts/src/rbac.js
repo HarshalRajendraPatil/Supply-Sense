@@ -46,6 +46,7 @@ export const PERMISSIONS = Object.freeze({
   ASSISTANT_USE: 'assistant:use',
   JOBS_READ: 'jobs:read',
   JOBS_RETRY: 'jobs:retry',
+  JOBS_CANCEL: 'jobs:cancel',
   NOTIFICATIONS_READ: 'notifications:read',
 });
 
@@ -81,6 +82,7 @@ export const ROLE_PERMISSIONS = Object.freeze({
     PERMISSIONS.ASSISTANT_USE,
     PERMISSIONS.JOBS_READ,
     PERMISSIONS.JOBS_RETRY,
+    PERMISSIONS.JOBS_CANCEL,
     PERMISSIONS.NOTIFICATIONS_READ,
   ]),
   inventory_manager: Object.freeze([

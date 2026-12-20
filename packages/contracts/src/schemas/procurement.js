@@ -91,6 +91,10 @@ export const recommendationDecisionSchema = z.object({
   createDraftPurchaseOrder: z.boolean().default(false),
 });
 
+export const recommendationActionBodySchema = recommendationDecisionSchema.omit({
+  decision: true,
+});
+
 export const createSimulationSchema = z.object({
   policyName: z.string().trim().min(2).max(120),
   startDate: z.string().min(8),

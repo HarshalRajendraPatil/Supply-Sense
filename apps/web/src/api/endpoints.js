@@ -63,6 +63,7 @@ export const suppliersApi = {
   create: (body) => apiRequest('/suppliers', { method: 'POST', body }),
   update: (id, body) => apiRequest(`/suppliers/${id}`, { method: 'PATCH', body }),
   recomputeMetrics: (id) => apiRequest(`/suppliers/${id}/metrics`),
+  refreshMetricsAsync: (id) => apiRequest(`/suppliers/${id}/metrics/refresh`, { method: 'POST' }),
   getRisk: (id) => apiRequest(`/suppliers/${id}/risk`),
   compare: (productId) => apiRequest(`/suppliers/compare?productId=${encodeURIComponent(productId)}`),
 };
@@ -144,8 +145,16 @@ export const intelligenceApi = {
 };
 
 export const jobsApi = {
-  list: (limit = 50) => apiRequest(`/jobs?limit=${limit}`),
+  list: (params = 50) => {
+    const query = typeof params === 'number' ? { limit: params } : params;
+    const qs = new URLSearchParams(
+      Object.entries(query || {}).filter(([, v]) => v !== undefined && v !== null && v !== ''),
+    ).toString();
+    return apiRequest(`/jobs${qs ? `?${qs}` : ''}`);
+  },
+  get: (id) => apiRequest(`/jobs/${id}`),
   retry: (id) => apiRequest(`/jobs/${id}/retry`, { method: 'POST' }),
+  cancel: (id) => apiRequest(`/jobs/${id}/cancel`, { method: 'POST' }),
   stream: (handlers) => apiEventStream('/jobs/stream', handlers),
 };
 

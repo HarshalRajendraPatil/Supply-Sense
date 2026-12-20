@@ -6,7 +6,7 @@ import { useAuth } from '../../context/AuthContext.jsx';
 import { useToast } from '../../context/ToastContext.jsx';
 import { useDocumentTitle } from '../../hooks/useDocumentTitle.js';
 import { formatCurrency } from '../../utils/format.js';
-import { Button, Card, DataTable, Input, PageHeader, StatusBadge, Tabs } from '../../components/ui/index.js';
+import { Badge, Button, Card, DataTable, Input, PageHeader, StatusBadge, Tabs } from '../../components/ui/index.js';
 import { ProductFormModal } from './ProductFormModal.jsx';
 import { ProductDetailModal } from './ProductDetailModal.jsx';
 import { MergeProductsModal } from './MergeProductsModal.jsx';
@@ -193,8 +193,38 @@ export function ProductsPage() {
                 ),
               },
               { key: 'tokenSimilarity', label: 'Token Score', align: 'right', render: (r) => <span className="tabular-nums">{Math.round((r.tokenSimilarity || 0) * 100)}%</span> },
-              { key: 'attributeMatchStatus', label: 'Attributes', render: (r) => <StatusBadge status={r.attributeMatchStatus === 'conflict' ? 'critical' : r.attributeMatchStatus === 'matched' ? 'healthy' : 'low'} /> },
-              { key: 'decisionStatus', label: 'Decision', render: (r) => <StatusBadge status={r.decisionStatus === 'confirmed' ? 'approved' : r.decisionStatus === 'rejected' ? 'rejected' : 'pending_review'} /> },
+              {
+                key: 'attributeMatchStatus',
+                label: 'Attributes',
+                render: (r) => {
+                  const tone =
+                    r.attributeMatchStatus === 'conflict'
+                      ? 'danger'
+                      : r.attributeMatchStatus === 'matched'
+                        ? 'success'
+                        : r.attributeMatchStatus === 'partial'
+                          ? 'warning'
+                          : 'pending';
+                  return <Badge tone={tone}>{r.attributeMatchStatus === 'conflict' ? 'Conflict' : r.attributeMatchStatus === 'matched' ? 'Matched' : r.attributeMatchStatus === 'partial' ? 'Partial' : 'Unknown'}</Badge>;
+                },
+              },
+              {
+                key: 'decisionStatus',
+                label: 'Decision',
+                render: (r) => (
+                  <StatusBadge
+                    status={
+                      r.decisionStatus === 'confirmed'
+                        ? 'approved'
+                        : r.decisionStatus === 'rejected'
+                          ? 'rejected'
+                          : r.decisionStatus === 'corrected'
+                            ? 'corrected'
+                            : 'pending_review'
+                    }
+                  />
+                ),
+              },
               {
                 key: 'actions',
                 label: 'Review',

@@ -30,7 +30,7 @@ router.get(
       .limit(100)
       .lean();
     return res.json({
-      phaseStatus: 'pending_bullmq_and_python_ai',
+      phaseStatus: isQueueConfigured() ? 'pending_python_ai' : 'pending_bullmq_and_python_ai',
       items: items.map((f) => ({ ...f, id: String(f._id) })),
     });
   }),
@@ -54,12 +54,13 @@ router.post(
         ? 'Queued via transactional outbox for BullMQ worker. XGBoost quantile predictions unlock in Phase C Python AI.'
         : 'Forecast run recorded in outbox. XGBoost quantile regression executes once Redis/BullMQ workers and Python AI services are connected.',
       payload: {
-        horizonDays: req.body.horizonDays,
-        sku: req.body.sku || null,
+        horizonDays: Number(req.body.horizonDays),
+        productIds: req.body.productIds || [],
+        warehouseId: req.body.warehouseId || null,
       },
     });
     return res.status(202).json({
-      phasePending: 'bullmq_and_python_ai',
+      phasePending: isQueueConfigured() ? 'python_ai' : 'bullmq_and_python_ai',
       dispatchMode: isQueueConfigured() ? 'outbox_bullmq' : 'outbox_pending_redis',
       message: isQueueConfigured()
         ? 'Forecast request queued via outbox for BullMQ worker.'
@@ -80,7 +81,10 @@ forecastModelsRouter.get(
       .sort({ createdAt: -1 })
       .limit(10)
       .lean();
-    return res.json({ phaseStatus: 'pending_bullmq_and_python_ai', items: models });
+    return res.json({
+      phaseStatus: isQueueConfigured() ? 'pending_python_ai' : 'pending_bullmq_and_python_ai',
+      items: models,
+    });
   }),
 );
 
@@ -94,7 +98,10 @@ forecastModelsRouter.get(
       .sort({ periodEnd: -1 })
       .limit(50)
       .lean();
-    return res.json({ phaseStatus: 'pending_bullmq_and_python_ai', items });
+    return res.json({
+      phaseStatus: isQueueConfigured() ? 'pending_python_ai' : 'pending_bullmq_and_python_ai',
+      items,
+    });
   }),
 );
 
@@ -106,7 +113,10 @@ router.get(
       .sort({ createdAt: -1 })
       .limit(10)
       .lean();
-    return res.json({ phaseStatus: 'pending_bullmq_and_python_ai', items: models });
+    return res.json({
+      phaseStatus: isQueueConfigured() ? 'pending_python_ai' : 'pending_bullmq_and_python_ai',
+      items: models,
+    });
   }),
 );
 
@@ -120,7 +130,10 @@ router.get(
       .sort({ periodEnd: -1 })
       .limit(50)
       .lean();
-    return res.json({ phaseStatus: 'pending_bullmq_and_python_ai', items });
+    return res.json({
+      phaseStatus: isQueueConfigured() ? 'pending_python_ai' : 'pending_bullmq_and_python_ai',
+      items,
+    });
   }),
 );
 
@@ -144,7 +157,7 @@ router.get(
       .lean();
 
     return res.json({
-      phaseStatus: 'pending_bullmq_and_python_ai',
+      phaseStatus: isQueueConfigured() ? 'pending_python_ai' : 'pending_bullmq_and_python_ai',
       product: { ...product, id: String(product._id) },
       forecasts: items.map((f) => ({ ...f, id: String(f._id) })),
     });

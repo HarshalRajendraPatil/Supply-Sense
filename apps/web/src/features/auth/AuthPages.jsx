@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
+import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { Eye, EyeOff, Moon, Sun } from 'lucide-react';
 import { CURRENCIES } from '@supplysense/contracts';
 import { useAuth } from '../../context/AuthContext.jsx';
@@ -376,7 +376,7 @@ export function ForgotPasswordPage() {
             <p className="m-0">{result.message}</p>
             {result.devResetToken && (
               <div className="space-y-1">
-                <p className="text-xs font-medium m-0">Dev Reset Token (email deferred):</p>
+                <p className="text-xs font-medium m-0">Dev Reset Token (non-production; reset email also queued):</p>
                 <p className="font-mono-data text-xs break-all m-0">{result.devResetToken}</p>
                 <Link
                   to={`/reset-password?token=${encodeURIComponent(result.devResetToken)}`}
@@ -403,7 +403,8 @@ export function ForgotPasswordPage() {
 export function ResetPasswordPage() {
   useDocumentTitle('Set new password');
   const navigate = useNavigate();
-  const initialToken = new URLSearchParams(window.location.search).get('token') || '';
+  const [searchParams] = useSearchParams();
+  const initialToken = searchParams.get('token') || '';
   const [token, setToken] = useState(initialToken);
   const [newPassword, setNewPassword] = useState('');
   const [error, setError] = useState('');
@@ -426,7 +427,15 @@ export function ResetPasswordPage() {
   }
 
   return (
-    <AuthLayout title="Set a new password" subtitle="Enter your reset token and choose a strong password.">
+    <AuthLayout
+      title="Set a new password"
+      subtitle="Enter your reset token and choose a strong password."
+      footer={
+        <Link to="/login" className="font-medium underline" style={{ color: 'var(--brand)' }}>
+          Back to sign in
+        </Link>
+      }
+    >
       <form onSubmit={handleSubmit} className="space-y-4">
         {error && (
           <div role="alert" className="rounded-lg border px-3 py-2 text-sm" style={{ background: 'var(--danger-bg)', color: 'var(--danger-text)', borderColor: 'var(--danger-border)' }}>

@@ -37,9 +37,9 @@ export async function runJobLifecycle({
     : null;
 
   if (jobDoc) {
-    if (jobDoc.status === 'cancelled') {
-      logger?.info({ processingJobId, queue: bullmqJob?.queueName }, 'Skipping cancelled job');
-      return { skipped: true, reason: 'cancelled' };
+    if (jobDoc.status === 'cancelled' || jobDoc.status === 'completed') {
+      logger?.info({ processingJobId, queue: bullmqJob?.queueName, status: jobDoc.status }, 'Skipping finalized job');
+      return { skipped: true, reason: jobDoc.status };
     }
     jobDoc.status = 'running';
     jobDoc.attemptCount = attemptNumber;

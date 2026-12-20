@@ -17,6 +17,9 @@ export function buildProcessorRegistry({
   models,
   services,
   storage,
+  emailService = null,
+  frontendOrigin = 'http://localhost:5173',
+  logger = null,
 }) {
   const aiPending = createPendingAiProcessors();
 
@@ -41,6 +44,11 @@ export function buildProcessorRegistry({
     [QUEUES.LLM_REPORT_GENERATION]: aiPending.llmReportGeneration,
     [QUEUES.NOTIFICATIONS]: createNotificationsProcessor({
       createNotification: services.createNotification,
+      emailService,
+      OrganizationMember: models.OrganizationMember || null,
+      Organization: models.Organization || null,
+      frontendOrigin,
+      logger,
     }),
     [QUEUES.DATA_IMPORT]: createDataImportProcessor(),
     [QUEUES.SIMULATION]: aiPending.simulation,

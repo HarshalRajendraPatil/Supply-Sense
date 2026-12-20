@@ -15,7 +15,8 @@ import {
 import { withTransaction } from '../../database/connection.js';
 import { recordAuditLog } from '../../services/audit.service.js';
 import {
-  createNotification,
+  createNotificationWithMeta,
+  queueAlertEmail,
   resolveNotificationByKey,
 } from '../../services/notification.service.js';
 import { badRequest, conflict, notFound } from '../../utils/AppError.js';
@@ -216,24 +217,26 @@ export async function applyStockMovementInSession(
   });
 
   const dedupeKey = `stock_alert:${warehouseId}:${productId}`;
+  let pendingEmailAlert = null;
   if (status === 'out_of_stock' || status === 'critical' || status === 'low') {
     const typeMap = {
       out_of_stock: 'out_of_stock',
       critical: 'critical_stock',
       low: 'low_stock',
     };
-    await createNotification(
-      {
-        organizationId,
-        type: typeMap[status],
-        severity: status === 'low' ? 'warning' : 'critical',
-        title: `${status.replaceAll('_', ' ').toUpperCase()}: ${product.sku}`,
-        message: `${product.canonicalName} at ${warehouse.name} has position ${inventoryPosition} (on-hand ${balance.onHandQuantity}, reorder point ${balance.reorderPoint || product.defaultReorderPoint || 0}).`,
-        link: `/inventory?sku=${encodeURIComponent(product.sku)}`,
-        dedupeKey,
-      },
-      session,
-    );
+    const alertPayload = {
+      organizationId,
+      type: typeMap[status],
+      severity: status === 'low' ? 'warning' : 'critical',
+      title: `${status.replaceAll('_', ' ').toUpperCase()}: ${product.sku}`,
+      message: `${product.canonicalName} at ${warehouse.name} has position ${inventoryPosition} (on-hand ${balance.onHandQuantity}, reorder point ${balance.reorderPoint || product.defaultReorderPoint || 0}).`,
+      link: `/inventory?sku=${encodeURIComponent(product.sku)}`,
+      dedupeKey,
+    };
+    const { created } = await createNotificationWithMeta(alertPayload, session);
+    if (created) {
+      pendingEmailAlert = { ...alertPayload, correlationId };
+    }
   } else {
     await resolveNotificationByKey(organizationId, dedupeKey, session);
   }
@@ -270,15 +273,22 @@ export async function applyStockMovementInSession(
       }),
       stockStatus: status,
     },
+    ...(pendingEmailAlert ? { pendingEmailAlert } : {}),
   };
 }
 
 /**
- * Executes a single inventory movement in its own MongoDB replica-set transaction.
+ * Executes a single inventory movement in its own MongoDB replica-set transaction,
+ * then queues any newly created stock alert email AFTER commit (never on rollback).
  */
 export async function recordInventoryMovement(payload) {
   try {
-    return await withTransaction((session) => applyStockMovementInSession(payload, session));
+    const result = await withTransaction((session) => applyStockMovementInSession(payload, session));
+    if (result.pendingEmailAlert) {
+      await queueAlertEmail(result.pendingEmailAlert);
+    }
+    const { pendingEmailAlert: _ignored, ...publicResult } = result;
+    return publicResult;
   } catch (err) {
     if (err?.code === 11000) {
       throw conflict('Duplicate idempotency key for inventory movement', 'DUPLICATE_MOVEMENT');

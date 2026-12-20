@@ -100,6 +100,19 @@ export async function enqueueRetryOutbox({
   }
 
   const retryKey = `${job.idempotencyKey}-retry-${job.attemptCount}`;
+  const originalEvent = await OutboxEvent.findOne({
+    organizationId: job.organizationId,
+    eventType: { $ne: OUTBOX_EVENT_TYPES.JOB_RETRY_REQUESTED },
+    'payload.processingJobId': String(job._id),
+  })
+    .sort({ createdAt: -1 })
+    .session(session)
+    .lean();
+
+  const preservedPayload = originalEvent?.payload && typeof originalEvent.payload === 'object'
+    ? { ...originalEvent.payload }
+    : {};
+
   const [outboxEvent] = await OutboxEvent.create(
     [
       {
@@ -110,12 +123,13 @@ export async function enqueueRetryOutbox({
         status: 'pending',
         maxAttempts: env.OUTBOX_MAX_ATTEMPTS,
         payload: {
+          ...preservedPayload,
           processingJobId: String(job._id),
           targetQueue: job.bullmqQueue,
           jobType: job.jobType,
           entityType: job.entityType,
           entityId: job.entityId ? String(job.entityId) : null,
-          documentId: job.entityType === 'document' && job.entityId ? String(job.entityId) : null,
+          documentId: job.entityType === 'document' && job.entityId ? String(job.entityId) : preservedPayload.documentId || null,
           idempotencyKey: retryKey,
           correlationId,
           requestedByUserId: requestedByUserId ? String(requestedByUserId) : null,

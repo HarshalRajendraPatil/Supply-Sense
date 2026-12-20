@@ -1,5 +1,9 @@
 import express from 'express';
-import { objectIdSchema, paginationQuerySchema, PERMISSIONS } from '@supplysense/contracts';
+import {
+  listJobsQuerySchema,
+  objectIdSchema,
+  PERMISSIONS,
+} from '@supplysense/contracts';
 import { serializePublicJobEvent } from '@supplysense/queue';
 import { withTransaction } from '../../database/connection.js';
 import { ProcessingJob } from '../../database/models/index.js';
@@ -61,12 +65,12 @@ router.get(
 router.get(
   '/',
   requirePermission(PERMISSIONS.JOBS_READ),
-  validate(paginationQuerySchema, 'query'),
+  validate(listJobsQuerySchema, 'query'),
   asyncHandler(async (req, res) => {
-    const { page, limit } = req.query;
+    const { page, limit, status, jobType } = req.query;
     const filter = { organizationId: req.tenant.organizationId };
-    if (req.query.status) filter.status = String(req.query.status);
-    if (req.query.jobType) filter.jobType = String(req.query.jobType);
+    if (status) filter.status = status;
+    if (jobType) filter.jobType = jobType;
 
     const [items, total] = await Promise.all([
       ProcessingJob.find(filter)
@@ -134,6 +138,38 @@ router.post(
         requestedByUserId: req.user.id,
         session,
       });
+
+      return job;
+    });
+
+    emitJobEvent(req.tenant.organizationId, updatedJob).catch(() => {});
+    return res.json({ job: serializePublicJobEvent(updatedJob) });
+  }),
+);
+
+router.post(
+  '/:id/cancel',
+  requirePermission(PERMISSIONS.JOBS_CANCEL),
+  asyncHandler(async (req, res) => {
+    if (!objectIdSchema.safeParse(req.params.id).success) throw badRequest('Invalid job ID');
+    const updatedJob = await withTransaction(async (session) => {
+      const job = await ProcessingJob.findOne({
+        _id: req.params.id,
+        organizationId: req.tenant.organizationId,
+      }).session(session);
+      if (!job) throw notFound('Job not found');
+      if (!['queued', 'awaiting_review'].includes(job.status)) {
+        throw badRequest(
+          `Only queued or awaiting-review jobs can be cancelled (current status: ${job.status})`,
+          'JOB_NOT_CANCELLABLE',
+        );
+      }
+
+      job.status = 'cancelled';
+      job.stage = 'cancelled_by_user';
+      job.completedAt = new Date();
+      job.safeMessage = 'Cancelled manually before completion.';
+      await job.save({ session });
 
       return job;
     });

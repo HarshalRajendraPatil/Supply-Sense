@@ -67,23 +67,23 @@ export function createSupplierRiskProcessor({
       };
     }
 
-    const mediumMax = org?.settings?.riskThresholds?.mediumMax ?? 0.35;
+    const mediumMax = org?.settings?.riskThresholds?.mediumMax ?? 0.5;
     let flaggedCount = 0;
 
     for (let i = 0; i < suppliers.length; i += 1) {
       const supplier = suppliers[i];
       const metrics = await recomputeSupplierMetrics(organizationId, supplier._id);
-      const total = Number(metrics?.totalDeliveries || 0);
+      const deliveredOrders = Number(metrics?.deliveredOrders || 0);
       const lateRate = Number(metrics?.lateDeliveryRate || 0);
 
-      if (total >= 3 && lateRate > mediumMax && createNotification) {
+      if (deliveredOrders >= 3 && lateRate > mediumMax && createNotification) {
         flaggedCount += 1;
         await createNotification({
           organizationId,
           type: 'supplier_risk',
           severity: 'warning',
           title: `Elevated Delivery Risk: ${supplier.name}`,
-          message: `Worker metric refresh detected ${Math.round(lateRate * 100)}% late deliveries across ${total} deliveries.`,
+          message: `Worker metric refresh detected ${Math.round(lateRate * 100)}% late deliveries across ${deliveredOrders} deliveries.`,
           link: `/suppliers/${supplier._id}`,
           dedupeKey: `supplier_risk:${supplier._id}:${new Date().toISOString().slice(0, 10)}`,
         });

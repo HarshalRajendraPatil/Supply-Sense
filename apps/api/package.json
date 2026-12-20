@@ -24,6 +24,7 @@
   },
   "dependencies": {
     "@supplysense/contracts": "*",
+    "@supplysense/email": "*",
     "@supplysense/queue": "*",
     "@supplysense/utils": "*",
     "bcryptjs": "^2.4.3",

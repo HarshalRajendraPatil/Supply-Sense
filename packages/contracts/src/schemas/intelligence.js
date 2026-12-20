@@ -1,6 +1,6 @@
 import { z } from 'zod';
-import { ANOMALY_REVIEW_STATUSES } from '../enums.js';
-import { objectIdSchema } from '../pagination.js';
+import { ANOMALY_REVIEW_STATUSES, JOB_STATUSES } from '../enums.js';
+import { objectIdSchema, paginationQuerySchema } from '../pagination.js';
 
 export const triggerForecastSchema = z.object({
   productIds: z.array(objectIdSchema).max(250).optional(),
@@ -17,4 +17,9 @@ export const reviewAnomalySchema = z.object({
 export const assistantChatSchema = z.object({
   conversationId: objectIdSchema.optional(),
   message: z.string().trim().min(1).max(2000),
+});
+
+export const listJobsQuerySchema = paginationQuerySchema.extend({
+  status: z.enum(JOB_STATUSES).optional(),
+  jobType: z.string().trim().max(80).optional(),
 });

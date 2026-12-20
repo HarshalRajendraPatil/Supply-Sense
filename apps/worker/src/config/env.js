@@ -26,6 +26,17 @@ const workerEnvSchema = z.object({
   OUTBOX_MAX_ATTEMPTS: z.coerce.number().int().min(1).max(20).default(5),
   OUTBOX_STALE_LOCK_MS: z.coerce.number().int().min(5000).max(600000).default(60000),
   WORKER_HEALTH_PORT: z.coerce.number().int().min(0).max(65535).default(0),
+  FRONTEND_ORIGIN: z.string().default('http://localhost:5173'),
+  EMAIL_DRIVER: z.enum(['console', 'smtp']).optional(),
+  EMAIL_FROM: z.string().default('SupplySense <noreply@supplysense.local>'),
+  SMTP_HOST: z.string().min(1).optional(),
+  SMTP_PORT: z.coerce.number().int().min(1).max(65535).default(587),
+  SMTP_SECURE: z
+    .enum(['true', 'false'])
+    .optional()
+    .transform((v) => (v === undefined ? undefined : v === 'true')),
+  SMTP_USER: z.string().optional(),
+  SMTP_PASS: z.string().optional(),
   LOG_LEVEL: z.enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent']).default('info'),
 });
 

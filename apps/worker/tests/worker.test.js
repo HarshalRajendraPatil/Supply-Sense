@@ -174,6 +174,7 @@ test('runJobLifecycle skips cancelled, retries transient errors, and dead-letter
   const ProcessingJob = createFakeProcessingJobModel([
     { _id: 'j-cancel', organizationId: 'org-1', status: 'cancelled' },
     { _id: 'j-retry', organizationId: 'org-1', status: 'queued' },
+    { _id: 'j-done', organizationId: 'org-1', status: 'completed' },
   ]);
 
   const skip = await runJobLifecycle({
@@ -183,6 +184,15 @@ test('runJobLifecycle skips cancelled, retries transient errors, and dead-letter
     handler: async () => { throw new Error('Should not run'); },
   });
   assert.equal(skip.skipped, true);
+
+  const skipDone = await runJobLifecycle({
+    bullmqJob: { id: 'b1-done', queueName: QUEUES.FORECASTING, attemptsMade: 0, opts: { attempts: 3 }, data: { organizationId: 'org-1', processingJobId: 'j-done' } },
+    ProcessingJob,
+    recordAuditLog: async (e) => auditEvents.push(e),
+    handler: async () => { throw new Error('Should not re-run completed job'); },
+  });
+  assert.equal(skipDone.skipped, true);
+  assert.equal(skipDone.reason, 'completed');
 
   // Attempt 1 of 2 -> retries cleanly
   const updates = [];
@@ -258,7 +268,7 @@ test('processor registry covers all 11 queues and runs real MERN + pending AI ha
     services: {
       createNotification: async (n) => notifications.push(n),
       generateRuleBasedRecommendations: async () => [{ _id: 'rec-1' }, { _id: 'rec-2' }],
-      recomputeSupplierMetrics: async () => ({ totalDeliveries: 5, lateDeliveryRate: 0.6 }),
+      recomputeSupplierMetrics: async () => ({ deliveredOrders: 5, lateDeliveryRate: 0.6 }),
     },
     storage: {
       statObject: async () => ({ exists: true, size: 1024, sha256: 'abc123' }),
@@ -304,4 +314,92 @@ test('processor registry covers all 11 queues and runs real MERN + pending AI ha
   });
   assert.equal(fcRes.status, 'awaiting_review');
   assert.equal(fcRes.stage, 'pending_ai_phase');
+});
+
+test('notifications processor sends transactional emails and respects alert opt-in preferences', async () => {
+  const sentEmails = [];
+  const emailService = {
+    driver: 'smtp',
+    async sendTemplateEmail(args) {
+      sentEmails.push(args);
+      return { driver: 'smtp', messageId: 'm1', accepted: [args.to] };
+    },
+  };
+
+  const fakeMembers = [
+    { userId: { status: 'active', name: 'Opted In', email: 'yes@org.test', notificationPreferences: { email: true, lowStock: true } } },
+    { userId: { status: 'active', name: 'Email Off', email: 'no-email@org.test', notificationPreferences: { email: false, lowStock: true } } },
+    { userId: { status: 'active', name: 'LowStock Muted', email: 'muted@org.test', notificationPreferences: { email: true, lowStock: false } } },
+    { userId: { status: 'suspended', name: 'Suspended', email: 'gone@org.test', notificationPreferences: { email: true, lowStock: true } } },
+  ];
+
+  const registry = buildProcessorRegistry({
+    models: {
+      Document: {},
+      Supplier: {},
+      Organization: {
+        findById: () => ({ select: () => ({ lean: async () => ({ name: 'Acme Supply' }) }) }),
+      },
+      OrganizationMember: {
+        find: () => ({ populate: () => ({ lean: async () => fakeMembers }) }),
+      },
+    },
+    services: {
+      createNotification: async () => ({}),
+      generateRuleBasedRecommendations: async () => [],
+      recomputeSupplierMetrics: async () => ({}),
+    },
+    storage: {},
+    emailService,
+    frontendOrigin: 'http://localhost:5173',
+  });
+
+  const noopProgress = async () => {};
+
+  // 1. Password reset (transactional -> always sent)
+  const resetRes = await registry[QUEUES.NOTIFICATIONS]({
+    data: {
+      organizationId: 'org-1',
+      emailTemplate: 'password_reset',
+      to: 'no-email@org.test',
+      templateData: { name: 'Email Off', resetUrl: 'http://localhost:5173/reset-password?token=tok' },
+    },
+    reportProgress: noopProgress,
+  });
+  assert.equal(resetRes.stage, 'email_sent_smtp');
+  assert.equal(sentEmails.length, 1);
+  assert.equal(sentEmails[0].template, 'password_reset');
+
+  // 2. Org invite (transactional -> always sent)
+  const invRes = await registry[QUEUES.NOTIFICATIONS]({
+    data: {
+      organizationId: 'org-1',
+      emailTemplate: 'org_invite',
+      to: 'new@org.test',
+      templateData: { recipientName: 'New Hire', organizationName: 'Acme Supply', role: 'viewer', loginUrl: 'http://localhost:5173/login' },
+    },
+    reportProgress: noopProgress,
+  });
+  assert.equal(invRes.stage, 'email_sent_smtp');
+  assert.equal(sentEmails[1].template, 'org_invite');
+
+  // 3. Critical stock alert fan-out (only `yes@org.test` should receive it!)
+  const alertRes = await registry[QUEUES.NOTIFICATIONS]({
+    data: {
+      organizationId: 'org-1',
+      emailTemplate: 'alert',
+      createInApp: false,
+      type: 'critical_stock',
+      severity: 'critical',
+      title: 'CRITICAL STOCK: SEN-01',
+      message: 'Only 2 units remaining',
+      link: '/inventory?sku=SEN-01',
+    },
+    reportProgress: noopProgress,
+  });
+  assert.equal(alertRes.status, 'completed');
+  assert.match(alertRes.safeMessage, /1\/1 alert email/);
+  assert.equal(sentEmails.length, 3);
+  assert.equal(sentEmails[2].to, 'yes@org.test');
+  assert.equal(sentEmails[2].data.actionUrl, 'http://localhost:5173/inventory?sku=SEN-01');
 });

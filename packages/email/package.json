@@ -1,0 +1,17 @@
+{
+  "name": "@supplysense/email",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "main": "./src/index.js",
+  "exports": {
+    ".": "./src/index.js"
+  },
+  "scripts": {
+    "test": "node --test tests/*.test.js",
+    "lint": "node --check src/index.js && node --check src/templates.js && node --check src/emailService.js && node --check src/providers/consoleProvider.js && node --check src/providers/smtpProvider.js"
+  },
+  "dependencies": {
+    "nodemailer": "^6.10.0"
+  }
+}

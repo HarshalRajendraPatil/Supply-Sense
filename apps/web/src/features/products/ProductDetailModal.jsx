@@ -17,6 +17,7 @@ export function ProductDetailModal({ productId, onClose, onChanged }) {
   const [detail, setDetail] = useState(null);
   const [suppliers, setSuppliers] = useState([]);
   const [showOfferForm, setShowOfferForm] = useState(false);
+  const [editingOfferId, setEditingOfferId] = useState(null);
   const [submitting, setSubmitting] = useState(false);
 
   const defaultCurrency = organization?.defaultCurrency || 'INR';
@@ -72,6 +73,7 @@ export function ProductDetailModal({ productId, onClose, onChanged }) {
       maxSupplyCapacity: '',
       isPreferred: (detail?.supplierOffers?.length || 0) === 0,
     });
+    setEditingOfferId(null);
     setShowOfferForm(true);
   }
 
@@ -89,6 +91,7 @@ export function ProductDetailModal({ productId, onClose, onChanged }) {
       maxSupplyCapacity: offer.maxSupplyCapacity ?? '',
       isPreferred: Boolean(offer.isPreferred),
     });
+    setEditingOfferId(offer.id);
     setShowOfferForm(true);
   }
 
@@ -177,9 +180,12 @@ export function ProductDetailModal({ productId, onClose, onChanged }) {
             {showOfferForm && (
               <Card className="p-4" style={{ background: 'var(--bg-subtle)' }}>
                 <form onSubmit={handleSaveOffer} className="space-y-3">
+                  <p className="text-xs font-semibold m-0" style={{ color: 'var(--text-secondary)' }}>
+                    {editingOfferId ? 'Edit Supplier Offer' : 'Add Supplier Offer'}
+                  </p>
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                     <Field label="Supplier" htmlFor="off-sup" required>
-                      <Select id="off-sup" value={offerForm.supplierId} onChange={(e) => setOfferForm((p) => ({ ...p, supplierId: e.target.value }))} required>
+                      <Select id="off-sup" value={offerForm.supplierId} onChange={(e) => setOfferForm((p) => ({ ...p, supplierId: e.target.value }))} disabled={Boolean(editingOfferId)} required>
                         <option value="">Select supplier...</option>
                         {suppliers.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
                       </Select>

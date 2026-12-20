@@ -1,5 +1,6 @@
 import http from 'node:http';
 import { Worker } from 'bullmq';
+import { createEmailService, resolveEmailDriver } from '@supplysense/email';
 import {
   ALL_QUEUE_NAMES,
   buildDashboardCacheKey,
@@ -39,6 +40,24 @@ async function bootstrap() {
     name: 'outbox-producer',
   });
 
+  const emailDriver = resolveEmailDriver(env);
+  const emailService = createEmailService({
+    driver: emailDriver,
+    fromAddress: env.EMAIL_FROM,
+    smtpConfig: {
+      host: env.SMTP_HOST,
+      port: env.SMTP_PORT,
+      secure: env.SMTP_SECURE,
+      user: env.SMTP_USER,
+      pass: env.SMTP_PASS,
+    },
+    logger,
+  });
+  logger.info(
+    { driver: emailService.driver, host: emailDriver === 'smtp' ? env.SMTP_HOST : undefined },
+    'Email delivery service initialized',
+  );
+
   const registry = buildProcessorRegistry({
     models,
     services: {
@@ -47,6 +66,9 @@ async function bootstrap() {
       recomputeSupplierMetrics,
     },
     storage: getStorageAdapter(),
+    emailService,
+    frontendOrigin: env.FRONTEND_ORIGIN,
+    logger,
   });
 
   const onJobUpdate = async (organizationId, jobDoc) => {
@@ -156,6 +178,7 @@ async function bootstrap() {
       await outboxDispatcher.stop();
       await Promise.allSettled(workers.map((w) => w.close()));
       await closeAllQueues();
+      await emailService.close().catch(() => {});
       await Promise.allSettled(workerConnections.map((c) => c.quit()));
       await producerConnection.quit().catch(() => {});
       if (healthServer) await new Promise((r) => healthServer.close(r));

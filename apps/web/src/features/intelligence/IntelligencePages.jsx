@@ -1,4 +1,5 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
+import { Link } from 'react-router-dom';
 import {
   AlertTriangle,
   FlaskConical,
@@ -16,6 +17,9 @@ import {
   Button,
   Card,
   EmptyState,
+  Field,
+  Input,
+  Modal,
   PageHeader,
   StatusBadge,
 } from '../../components/ui/primitives.jsx';
@@ -54,14 +58,17 @@ export function ForecastingPage() {
   const [loading, setLoading] = useState(false);
 
   useEffect(() => {
-    intelligenceApi.listForecasts().then((r) => setItems(r.items || [])).catch(() => {});
-  }, []);
+    intelligenceApi
+      .listForecasts()
+      .then((r) => setItems(r.items || []))
+      .catch((err) => toast.error(err.message));
+  }, [toast]);
 
   async function queueForecast() {
     setLoading(true);
     try {
       const res = await intelligenceApi.queueForecast(14);
-      toast.info(res.message);
+      toast.info(`${res.message} Open Jobs to watch progress live.`);
     } catch (err) {
       toast.error(err.message);
     } finally {
@@ -75,17 +82,22 @@ export function ForecastingPage() {
         title="Demand Forecasting"
         subtitle="P10 / P50 / P90 quantile forecasts per SKU and warehouse."
         actions={
-          can(PERMISSIONS.FORECASTS_TRIGGER) && (
-            <Button variant="secondary" loading={loading} onClick={queueForecast}>
-              <TrendingUp className="h-4 w-4" aria-hidden="true" />
-              Queue Forecast Run
-            </Button>
-          )
+          <>
+            <Link to="/jobs?jobType=demand_forecasting" className="text-xs font-medium underline px-2" style={{ color: 'var(--brand)' }}>
+              View Jobs
+            </Link>
+            {can(PERMISSIONS.FORECASTS_TRIGGER) && (
+              <Button variant="secondary" loading={loading} onClick={queueForecast}>
+                <TrendingUp className="h-4 w-4" aria-hidden="true" />
+                Queue Forecast Run
+              </Button>
+            )}
+          </>
         }
       />
       <PhaseNoticeCard
-        title="Pending BullMQ + Python AI Service Phase"
-        description="The MongoDB demandForecasts schema, API endpoints, and durable job tracking are ready. Model execution starts once BullMQ workers and the private FastAPI XGBoost service are deployed."
+        title="BullMQ Active — Python AI/ML Service Pending (Phase C)"
+        description="The MongoDB demandForecasts schema, API endpoints, Redis/BullMQ queue, and SSE live job tracking are active. Quantile model execution starts once the private FastAPI XGBoost service is connected."
         plannedTech="XGBoost + statsmodels"
       />
       {items.length > 0 ? (
@@ -105,7 +117,7 @@ export function ForecastingPage() {
         <EmptyState
           icon={TrendingUp}
           title="No forecasts generated yet"
-          description="You can already upload historical sales data in Inventory -> Sales History and queue a placeholder forecast job visible on the Jobs page."
+          description="You can already upload historical sales data in Inventory → Sales History and queue a forecast job to verify the live BullMQ + SSE pipeline on the Jobs page."
         />
       )}
     </div>
@@ -119,16 +131,22 @@ export function PriceIntelligencePage() {
   const [items, setItems] = useState([]);
   const [loading, setLoading] = useState(false);
 
-  const load = () => intelligenceApi.listAnomalies().then((r) => setItems(r.items || [])).catch(() => {});
+  const load = useCallback(() => {
+    intelligenceApi
+      .listAnomalies()
+      .then((r) => setItems(r.items || []))
+      .catch((err) => toast.error(err.message));
+  }, [toast]);
+
   useEffect(() => {
     load();
-  }, []);
+  }, [load]);
 
   async function queueScan() {
     setLoading(true);
     try {
       const res = await intelligenceApi.queueAnomalyScan();
-      toast.info(res.message);
+      toast.info(`${res.message} Open Jobs to watch progress live.`);
     } catch (err) {
       toast.error(err.message);
     } finally {
@@ -139,7 +157,7 @@ export function PriceIntelligencePage() {
   async function review(id, reviewStatus) {
     try {
       await intelligenceApi.reviewAnomaly(id, { reviewStatus });
-      toast.success(`Anomaly labeled as ${reviewStatus}`);
+      toast.success(`Anomaly labeled as ${reviewStatus.replaceAll('_', ' ')}`);
       load();
     } catch (err) {
       toast.error(err.message);
@@ -152,17 +170,22 @@ export function PriceIntelligencePage() {
         title="Price Intelligence & Anomalies"
         subtitle="Detect unusual normalized supplier unit prices and collect reviewer feedback."
         actions={
-          can(PERMISSIONS.ANOMALIES_REVIEW) && (
-            <Button variant="secondary" loading={loading} onClick={queueScan}>
-              <AlertTriangle className="h-4 w-4" aria-hidden="true" />
-              Queue Anomaly Scan
-            </Button>
-          )
+          <>
+            <Link to="/jobs?jobType=price_anomaly_scan" className="text-xs font-medium underline px-2" style={{ color: 'var(--brand)' }}>
+              View Jobs
+            </Link>
+            {can(PERMISSIONS.ANOMALIES_REVIEW) && (
+              <Button variant="secondary" loading={loading} onClick={queueScan}>
+                <AlertTriangle className="h-4 w-4" aria-hidden="true" />
+                Queue Anomaly Scan
+              </Button>
+            )}
+          </>
         }
       />
       <PhaseNoticeCard
-        title="Pending BullMQ + Python AI Service Phase"
-        description="Price normalization utilities, anomaly review feedback APIs, and the priceAnomalies schema are ready. Automated scoring runs once the Python scikit-learn service is wired."
+        title="BullMQ Active — Python AI/ML Service Pending (Phase C)"
+        description="Price normalization utilities, anomaly review feedback APIs, BullMQ queueing, and the priceAnomalies schema are active. Automated scoring runs once the Python scikit-learn service is wired."
         plannedTech="IsolationForest + IQR"
       />
       {items.length > 0 ? (
@@ -180,9 +203,10 @@ export function PriceIntelligencePage() {
               align: 'right',
               render: (r) =>
                 can(PERMISSIONS.ANOMALIES_REVIEW) ? (
-                  <div className="inline-flex gap-1.5">
+                  <div className="inline-flex flex-wrap justify-end gap-1.5">
                     <Button size="sm" variant="subtle" onClick={() => review(r.id, 'legitimate')}>Legitimate</Button>
                     <Button size="sm" variant="danger" onClick={() => review(r.id, 'requires_investigation')}>Investigate</Button>
+                    <Button size="sm" variant="ghost" onClick={() => review(r.id, 'dismissed')}>Dismiss</Button>
                   </div>
                 ) : '—',
             },
@@ -206,19 +230,37 @@ export function SimulationsPage() {
   const toast = useToast();
   const [runs, setRuns] = useState([]);
   const [loading, setLoading] = useState(false);
+  const [modalOpen, setModalOpen] = useState(false);
+  const [form, setForm] = useState(() => ({
+    policyName: 'Fixed ROP Baseline vs SupplySense',
+    startDate: new Date(Date.now() - 90 * 86400000).toISOString().slice(0, 10),
+    endDate: new Date().toISOString().slice(0, 10),
+    randomSeed: 42,
+  }));
 
-  const load = () => intelligenceApi.listSimulations().then((r) => setRuns(r.items || [])).catch(() => {});
+  const load = useCallback(() => {
+    intelligenceApi
+      .listSimulations()
+      .then((r) => setRuns(r.items || []))
+      .catch((err) => toast.error(err.message));
+  }, [toast]);
+
   useEffect(() => {
     load();
-  }, []);
+  }, [load]);
 
-  async function queueSimulation() {
+  async function queueSimulation(e) {
+    e.preventDefault();
     setLoading(true);
     try {
-      const end = new Date().toISOString().slice(0, 10);
-      const start = new Date(Date.now() - 90 * 86400000).toISOString().slice(0, 10);
-      const res = await intelligenceApi.queueSimulation({ policyName: 'Fixed ROP Baseline vs SupplySense', startDate: start, endDate: end, randomSeed: 42 });
-      toast.info(res.message);
+      const res = await intelligenceApi.queueSimulation({
+        policyName: form.policyName,
+        startDate: form.startDate,
+        endDate: form.endDate,
+        randomSeed: Number(form.randomSeed || 42),
+      });
+      toast.info(`${res.message} Open Jobs to watch progress live.`);
+      setModalOpen(false);
       load();
     } catch (err) {
       toast.error(err.message);
@@ -233,17 +275,22 @@ export function SimulationsPage() {
         title="Policy Simulations"
         subtitle="Compare reorder policies without look-ahead bias (clearly labeled as simulated)."
         actions={
-          can(PERMISSIONS.SIMULATIONS_TRIGGER) && (
-            <Button variant="secondary" loading={loading} onClick={queueSimulation}>
-              <FlaskConical className="h-4 w-4" aria-hidden="true" />
-              Queue Backtest Run
-            </Button>
-          )
+          <>
+            <Link to="/jobs?jobType=simulation_backtest" className="text-xs font-medium underline px-2" style={{ color: 'var(--brand)' }}>
+              View Jobs
+            </Link>
+            {can(PERMISSIONS.SIMULATIONS_TRIGGER) && (
+              <Button variant="secondary" onClick={() => setModalOpen(true)}>
+                <FlaskConical className="h-4 w-4" aria-hidden="true" />
+                Queue Backtest Run
+              </Button>
+            )}
+          </>
         }
       />
       <PhaseNoticeCard
-        title="Pending BullMQ + Python AI Service Phase"
-        description="Simulation runs persist cleanly in MongoDB simulationRuns and queue durable job records, awaiting the Python simulation engine."
+        title="BullMQ Active — Python AI/ML Service Pending (Phase C)"
+        description="Simulation runs persist cleanly in MongoDB simulationRuns and dispatch live jobs through Redis/BullMQ, awaiting the Phase C Python policy simulation engine."
         plannedTech="Python Backtest Engine"
       />
       <DataTable
@@ -257,6 +304,51 @@ export function SimulationsPage() {
         rows={runs}
         emptyMessage="No simulation runs queued yet."
       />
+
+      <Modal open={modalOpen} onClose={() => setModalOpen(false)} title="Queue Policy Backtest Run">
+        <form onSubmit={queueSimulation} className="space-y-4">
+          <Field label="Policy Name" htmlFor="sim-name" required>
+            <Input
+              id="sim-name"
+              value={form.policyName}
+              onChange={(e) => setForm((p) => ({ ...p, policyName: e.target.value }))}
+              required
+            />
+          </Field>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <Field label="Start Date" htmlFor="sim-start" required>
+              <Input
+                id="sim-start"
+                type="date"
+                value={form.startDate}
+                onChange={(e) => setForm((p) => ({ ...p, startDate: e.target.value }))}
+                required
+              />
+            </Field>
+            <Field label="End Date" htmlFor="sim-end" required>
+              <Input
+                id="sim-end"
+                type="date"
+                value={form.endDate}
+                onChange={(e) => setForm((p) => ({ ...p, endDate: e.target.value }))}
+                required
+              />
+            </Field>
+          </div>
+          <Field label="Random Seed" htmlFor="sim-seed">
+            <Input
+              id="sim-seed"
+              type="number"
+              value={form.randomSeed}
+              onChange={(e) => setForm((p) => ({ ...p, randomSeed: e.target.value }))}
+            />
+          </Field>
+          <div className="flex justify-end gap-2 pt-2">
+            <Button variant="secondary" onClick={() => setModalOpen(false)}>Cancel</Button>
+            <Button type="submit" loading={loading}>Queue Backtest</Button>
+          </div>
+        </form>
+      </Modal>
     </div>
   );
 }
@@ -277,7 +369,7 @@ export function AssistantPage() {
         subtitle="Grounded conversational Q&A backed by tenant-scoped backend tools (Could-tier module)."
       />
       <PhaseNoticeCard
-        title="Pending Python FastAPI LLM/RAG Service"
+        title="Pending Python FastAPI LLM/RAG Service (Phase C)"
         description="The assistant backend enforces tenant isolation and returns HTTP 503 (AI_SERVICE_NOT_CONFIGURED) until the private Python LLM/RAG service is connected. It never invents stock or pricing numbers."
         plannedTech="Python LLM SDK + RAG"
       />

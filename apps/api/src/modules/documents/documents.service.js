@@ -7,10 +7,12 @@ import {
   Invoice,
   OutboxEvent,
   ProcessingJob,
+  Product,
   Supplier,
 } from '../../database/models/index.js';
 import { recordAuditLog } from '../../services/audit.service.js';
 import { createNotification } from '../../services/notification.service.js';
+import { isQueueConfigured } from '../../services/queue.service.js';
 import { getStorageAdapter } from '../../services/storage/storageAdapter.js';
 import { badRequest, conflict, notFound, unauthorized } from '../../utils/AppError.js';
 import {
@@ -19,7 +21,7 @@ import {
   validateFileMagicBytes,
 } from '../../utils/fileValidation.js';
 import { formatPopulatedRef, toPublicDoc } from '../../utils/serialize.js';
-import { findTenantEntityOrThrow } from '../../utils/tenantGuards.js';
+import { assertAllExistInOrg, findTenantEntityOrThrow } from '../../utils/tenantGuards.js';
 import { computeLineItemsTotals } from '../procurement/procurement.service.js';
 
 export function serializeDocument(doc) {
@@ -125,6 +127,13 @@ export async function completeDocumentUpload({ organizationId, userId, documentI
     lean: false,
   });
 
+  if (doc.processingStatus === 'completed' || doc.processingStatus === 'rejected') {
+    throw conflict(
+      `Cannot complete upload for a finalized document (${doc.processingStatus})`,
+      'DOCUMENT_FINALIZED',
+    );
+  }
+
   const stat = await getStorageAdapter().statObject(doc.storageKey);
   if (!stat.exists) {
     throw badRequest(
@@ -153,7 +162,7 @@ export async function completeDocumentUpload({ organizationId, userId, documentI
         {
           organizationId,
           jobType: 'document_ocr_nlp',
-          stage: 'pending_worker_setup',
+          stage: isQueueConfigured() ? 'outbox_pending' : 'pending_worker_setup',
           entityType: 'document',
           entityId: doc._id,
           bullmqQueue: 'document-processing',
@@ -163,7 +172,9 @@ export async function completeDocumentUpload({ organizationId, userId, documentI
           progress: 100,
           safeMessage: existingDuplicate
             ? 'Duplicate file hash detected. Review manually before approving.'
-            : 'File verified and stored locally. Automated OCR/NLP runs once BullMQ + Python AI services are enabled; manual review/entry is ready now.',
+            : isQueueConfigured()
+              ? 'File verified and queued for BullMQ verification. Automated OCR/NLP runs once Phase C Python AI services are enabled; manual review/entry is ready now.'
+              : 'File verified and stored locally. Automated OCR/NLP runs once BullMQ + Python AI services are enabled; manual review/entry is ready now.',
           requestedByUserId: userId,
         },
       ],
@@ -245,6 +256,13 @@ export async function updateDocumentExtraction({ organizationId, userId, documen
       });
     }
     doc.supplierId = payload.supplierId;
+  }
+
+  if (Array.isArray(payload.lineItems)) {
+    const productIds = payload.lineItems.map((l) => l.productId).filter(Boolean);
+    if (productIds.length > 0) {
+      await assertAllExistInOrg(Product, organizationId, productIds, 'product');
+    }
   }
 
   const prev = doc.extraction?.toObject?.() || {};

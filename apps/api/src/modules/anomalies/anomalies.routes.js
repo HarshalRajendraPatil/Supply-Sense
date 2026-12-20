@@ -31,7 +31,7 @@ router.get(
       .limit(100)
       .lean();
     return res.json({
-      phaseStatus: 'pending_bullmq_and_python_ai',
+      phaseStatus: isQueueConfigured() ? 'pending_python_ai' : 'pending_bullmq_and_python_ai',
       items: items.map((a) => ({
         ...a,
         id: String(a._id),
@@ -60,7 +60,7 @@ router.post(
         : 'Anomaly scan recorded in outbox. IsolationForest scoring runs once Redis/BullMQ + Python AI services are connected.',
     });
     return res.status(202).json({
-      phasePending: 'bullmq_and_python_ai',
+      phasePending: isQueueConfigured() ? 'python_ai' : 'bullmq_and_python_ai',
       dispatchMode: isQueueConfigured() ? 'outbox_bullmq' : 'outbox_pending_redis',
       message: isQueueConfigured()
         ? 'Scan request queued via outbox for BullMQ worker.'
@@ -83,7 +83,14 @@ router.get(
       .populate('supplierId', 'name code')
       .lean();
     if (!anomaly) throw notFound('Price anomaly not found');
-    return res.json({ anomaly: { ...anomaly, id: String(anomaly._id) } });
+    return res.json({
+      anomaly: {
+        ...anomaly,
+        id: String(anomaly._id),
+        product: anomaly.productId ? { ...anomaly.productId, id: String(anomaly.productId._id) } : null,
+        supplier: anomaly.supplierId ? { ...anomaly.supplierId, id: String(anomaly.supplierId._id) } : null,
+      },
+    });
   }),
 );
 

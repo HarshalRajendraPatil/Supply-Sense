@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import { Plus, Search, SlidersHorizontal, Sparkles, Upload } from 'lucide-react';
 import { PERMISSIONS } from '@supplysense/contracts';
 import { inventoryApi, procurementApi, productsApi, warehousesApi } from '../../api/endpoints.js';
@@ -6,7 +7,7 @@ import { useAuth } from '../../context/AuthContext.jsx';
 import { useToast } from '../../context/ToastContext.jsx';
 import { useDocumentTitle } from '../../hooks/useDocumentTitle.js';
 import { formatCurrency, formatDate, formatDateTime, humanizeLabel } from '../../utils/format.js';
-import { Button, Card, DataTable, Input, PageHeader, Select, StatusBadge, Tabs } from '../../components/ui/index.js';
+import { Badge, Button, Card, DataTable, Input, PageHeader, Select, StatusBadge, Tabs } from '../../components/ui/index.js';
 import { RecordMovementModal } from './RecordMovementModal.jsx';
 import { ImportDataModal } from './ImportDataModal.jsx';
 import { EditThresholdsModal } from './EditThresholdsModal.jsx';
@@ -16,8 +17,16 @@ export function InventoryPage() {
   useDocumentTitle('Inventory');
   const { organization, can } = useAuth();
   const toast = useToast();
+  const [searchParams] = useSearchParams();
+  const skuFromUrl = searchParams.get('sku') || '';
   const [activeTab, setActiveTab] = useState('balances');
-  const [search, setSearch] = useState(() => new URLSearchParams(window.location.search).get('sku') || '');
+  const [search, setSearch] = useState(skuFromUrl);
+  useEffect(() => {
+    if (skuFromUrl) {
+      setSearch(skuFromUrl);
+      setActiveTab('balances');
+    }
+  }, [skuFromUrl]);
   const [warehouseFilter, setWarehouseFilter] = useState('');
   const [movementModalOpen, setMovementModalOpen] = useState(false);
   const [importModalOpen, setImportModalOpen] = useState(false);
@@ -177,7 +186,16 @@ export function InventoryPage() {
             { key: 'occurredAt', label: 'Occurred', render: (r) => formatDateTime(r.occurredAt, organization?.timezone) },
             { key: 'sku', label: 'SKU', render: (r) => <span className="font-mono-data text-xs">{r.product?.sku}</span> },
             { key: 'warehouse', label: 'Warehouse', render: (r) => r.warehouse?.code || '—' },
-            { key: 'movementType', label: 'Type', render: (r) => <StatusBadge status={r.movementType === 'issue' || r.movementType === 'adjustment_out' ? 'low' : 'confirmed'} /> },
+            {
+              key: 'movementType',
+              label: 'Type',
+              render: (r) => {
+                const isOutbound = ['issue', 'adjustment_out', 'transfer_out'].includes(r.movementType);
+                const isInbound = ['receipt', 'adjustment_in', 'transfer_in'].includes(r.movementType);
+                const tone = isOutbound ? 'warning' : isInbound ? 'success' : 'info';
+                return <Badge tone={tone} showIcon={false}>{humanizeLabel(r.movementType)}</Badge>;
+              },
+            },
             { key: 'qty', label: 'Qty', align: 'right', render: (r) => <span className="tabular-nums font-medium">{r.quantity}</span> },
             { key: 'resultingOnHand', label: 'After On-Hand', align: 'right', render: (r) => <span className="tabular-nums">{r.resultingOnHand}</span> },
             { key: 'notes', label: 'Notes', render: (r) => r.notes || humanizeLabel(r.referenceType) },
@@ -196,7 +214,19 @@ export function InventoryPage() {
             { key: 'name', label: 'Product', render: (r) => r.product?.canonicalName || '—' },
             { key: 'warehouse', label: 'Warehouse', render: (r) => r.warehouse?.code || '—' },
             { key: 'quantitySold', label: 'Qty Sold', align: 'right', render: (r) => <span className="tabular-nums font-medium">{r.quantitySold}</span> },
-            { key: 'availabilityStatus', label: 'Availability', render: (r) => <StatusBadge status={r.availabilityStatus === 'stockout' ? 'out_of_stock' : 'healthy'} /> },
+            {
+              key: 'availabilityStatus',
+              label: 'Availability',
+              render: (r) => {
+                const tone =
+                  r.availabilityStatus === 'stockout'
+                    ? 'danger'
+                    : r.availabilityStatus === 'available'
+                      ? 'success'
+                      : 'pending';
+                return <Badge tone={tone}>{humanizeLabel(r.availabilityStatus || 'unknown')}</Badge>;
+              },
+            },
             { key: 'sourceReference', label: 'Source' },
           ]}
           rows={state.sales}
