@@ -1,5 +1,7 @@
 import express from 'express';
 import mongoose from 'mongoose';
+import { env } from '../config/env.js';
+import { invalidateDashboardOnWrite } from '../middleware/cacheInvalidation.js';
 
 import authRoutes from '../modules/auth/auth.routes.js';
 import organizationsRoutes from '../modules/organizations/organizations.routes.js';
@@ -31,12 +33,19 @@ export function createV1Router() {
 
   v1.get('/health', (_req, res) => {
     const dbReady = mongoose.connection.readyState === 1;
+    const pendingSubsystems = [
+      ...(env.queueConfigured ? [] : ['bullmq_redis']),
+      'python_ai_services',
+      's3_minio_storage',
+    ];
     return res.status(dbReady ? 200 : 503).json({
       status: dbReady ? 'ok' : 'degraded',
       service: 'supplysense-api',
-      phase: 'mern_foundation',
+      phase: env.queueConfigured ? 'phase_b_queue_ready' : 'mern_foundation',
       database: dbReady ? 'connected' : 'disconnected',
-      pendingSubsystems: ['bullmq_redis', 'python_ai_services', 's3_minio_storage'],
+      queue: env.queueConfigured ? 'configured' : 'not_configured',
+      cache: env.queueConfigured && env.DASHBOARD_CACHE_TTL_SECONDS > 0 ? 'configured' : 'disabled',
+      pendingSubsystems,
       timestamp: new Date().toISOString(),
     });
   });
@@ -46,30 +55,30 @@ export function createV1Router() {
   v1.use('/organizations', organizationsRoutes);
   v1.use('/users', usersRoutes);
 
-  // Core catalog & operations
+  // Core catalog & operations (writes invalidate tenant dashboard cache)
   v1.use('/warehouses', warehousesRoutes);
-  v1.use('/products', productsRoutes);
-  v1.use('/suppliers', suppliersRoutes);
-  v1.use('/inventory', inventoryRoutes);
+  v1.use('/products', invalidateDashboardOnWrite, productsRoutes);
+  v1.use('/suppliers', invalidateDashboardOnWrite, suppliersRoutes);
+  v1.use('/inventory', invalidateDashboardOnWrite, inventoryRoutes);
 
-  // Procurement lifecycle
-  v1.use('/purchase-orders', purchaseOrdersRoutes);
-  v1.use('/invoices', invoicesRoutes);
-  v1.use('/deliveries', deliveriesRoutes);
-  v1.use('/recommendations', recommendationsRoutes);
+  // Procurement lifecycle (writes invalidate tenant dashboard cache)
+  v1.use('/purchase-orders', invalidateDashboardOnWrite, purchaseOrdersRoutes);
+  v1.use('/invoices', invalidateDashboardOnWrite, invoicesRoutes);
+  v1.use('/deliveries', invalidateDashboardOnWrite, deliveriesRoutes);
+  v1.use('/recommendations', invalidateDashboardOnWrite, recommendationsRoutes);
   v1.use('/simulations', simulationsRoutes);
-  v1.use('/documents', documentsRoutes);
+  v1.use('/documents', invalidateDashboardOnWrite, documentsRoutes);
 
   // Analytics, notifications & system
   v1.use('/dashboard', dashboardRoutes);
   v1.use('/notifications', notificationsRoutes);
   v1.use('/audit', auditRoutes);
-  v1.use('/jobs', jobsRoutes);
+  v1.use('/jobs', invalidateDashboardOnWrite, jobsRoutes);
 
   // AI/ML endpoints (persisted schemas ready; Python FastAPI services plug in later)
   v1.use('/forecasts', forecastsRoutes);
   v1.use('/models/forecasting', forecastModelsRouter);
-  v1.use('/anomalies', anomaliesRoutes);
+  v1.use('/anomalies', invalidateDashboardOnWrite, anomaliesRoutes);
   v1.use('/assistant', assistantRoutes);
 
   return v1;

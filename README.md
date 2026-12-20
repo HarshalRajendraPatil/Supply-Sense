@@ -66,12 +66,17 @@ We are building **MERN-first** (React, Express, Node.js, MongoDB/Mongoose, JavaS
 ### ⏳ Remaining (Planned Later Phases from PRD v1.4)
 
 #### Phase B — Queues, Caching & Object Storage
-- [ ] Redis setup + BullMQ queues (`apps/worker`) with separate processors (`document-processing`, `product-matching`, `forecasting`, `price-anomaly-detection`, `supplier-risk`, `procurement-optimization`, `llm-report-generation`, `notifications`, `data-import`, `simulation`, `model-monitoring`).
-- [ ] Transactional outbox dispatcher reading `outboxEvents` and enqueueing BullMQ jobs with idempotency, exponential backoff, and dead-letter handling.
-- [ ] Short-lived Redis caching for dashboard summaries and read-heavy endpoints.
+- [x] **Redis + BullMQ Worker & Transactional Outbox (`packages/queue`, `apps/worker`)**:
+  - Shared `@supplysense/queue` package defining all 11 canonical queues (`document-processing`, `product-matching`, `forecasting`, `price-anomaly-detection`, `supplier-risk`, `procurement-optimization`, `llm-report-generation`, `notifications`, `data-import`, `simulation`, `model-monitoring`), `OUTBOX_EVENT_TO_QUEUE` routing, `redis://` + `rediss://` TLS connection factory (Redis Cloud / Upstash ready), colon-safe `buildBullmqJobId`, and credential-redacted logging.
+  - Upgraded `outboxEvents` schema with atomic claim locking (`status`: `pending`/`processing`/`published`/`dead_letter`, `lockedAt`, `lockedBy`, `nextAttemptAt`, `maxAttempts`, `lastError`).
+  - Built `apps/worker` with dependency-injectable `outboxDispatcher` (atomic multi-worker claims, stale-lock recovery, exponential backoff, dead-lettering), shared `runJobLifecycle` wrapper, real MERN handlers (`document-processing`, `procurement-optimization`, `supplier-risk`, `notifications`, `data-import`), honest `pending_ai_phase` handlers for the 6 ML queues, optional health server (`WORKER_HEALTH_PORT`), and graceful `SIGINT`/`SIGTERM` shutdown.
+  - Wired API routes via `apps/api/src/services/queue.service.js`: `documents`, `forecasts`, `anomalies`, `simulations`, `recommendations/generate` (`async: true`), `POST /suppliers/:id/metrics/refresh`, and `POST /jobs/:id/retry` (`job.retry.requested`), plus `/api/v1/health` queue status reporting and `.env.example`.
+  - Scripts: `npm run dev:worker`, `npm run start:worker`, `npm run dev:all`, `npm run test:queue`, `npm run test:worker`.
+  - *To run live against hosted Redis:* add `REDIS_URL=rediss://default:<password>@<host>:<port>` to `.env` (see `.env.example`), then run `npm run dev:all` (or `npm run dev:worker`).
+- [x] **Short-lived Redis caching** (`packages/queue/src/cache.js`, `apps/api/src/services/cache.service.js`, `apps/api/src/middleware/cacheInvalidation.js`): tenant-scoped `45s` TTL cache on `GET /api/v1/dashboard/summary` with `X-Cache: HIT | MISS | BYPASS`, optional `?refresh=true`, fail-open fallback to MongoDB, automatic post-write invalidation on mutating domain routes, and worker invalidation on terminal job states.
+- [x] **Server-Sent Events (SSE) for real-time job progress updates** (`packages/queue/src/events.js`, `apps/api/src/services/jobStream.service.js`, `GET /api/v1/jobs/stream`): single shared Redis Pub/Sub subscriber per API process (tenant-scoped channels, in-process fallback when Redis is absent), Bearer-authenticated streaming fetch client with auto-refresh & exponential reconnect (`apiEventStream`), live connection badge + accessible `<progress>` bar on `JobsPage.jsx`, and worker/outbox progress broadcasting.
 - [ ] Swap `LocalStorageAdapter` to AWS S3 / MinIO presigned URL adapter.
 - [ ] Email delivery service (password resets, org invites, critical alerts).
-- [ ] Server-Sent Events (SSE) for real-time job progress updates.
 
 #### Phase C — Python AI/ML Services (`ai-services/` — FastAPI + Pydantic + `uv`)
 - [ ] Versioned JSON Schema / OpenAPI contract sync (`Node <-> Python`) and resilient authenticated internal HTTP client (`ai-client` with timeouts, retries, circuit breakers).

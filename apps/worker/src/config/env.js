@@ -1,0 +1,44 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import dotenv from 'dotenv';
+import { z } from 'zod';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const workerEnvPath = path.resolve(__dirname, '../../.env');
+const rootEnvPath = path.resolve(__dirname, '../../../../.env');
+
+// Load worker-local .env first, then root monorepo .env as fallback (never overrides shell env)
+if (fs.existsSync(workerEnvPath)) dotenv.config({ path: workerEnvPath });
+if (fs.existsSync(rootEnvPath)) dotenv.config({ path: rootEnvPath });
+
+const workerEnvSchema = z.object({
+  NODE_ENV: z.enum(['development', 'test', 'staging', 'production']).default('development'),
+  MONGODB_URI: z.string().min(1, 'MONGODB_URI is required for @supplysense/worker'),
+  MONGODB_DB_NAME: z.string().default('supplysense'),
+  REDIS_URL: z.string().min(1, 'REDIS_URL is required for @supplysense/worker'),
+  LOCAL_STORAGE_DIR: z.string().default(path.resolve(__dirname, '../../../api/storage')),
+  WORKER_ID: z.string().default(`${os.hostname()}-${process.pid}`),
+  WORKER_CONCURRENCY: z.coerce.number().int().min(1).max(32).optional(),
+  OUTBOX_POLL_INTERVAL_MS: z.coerce.number().int().min(250).max(60000).default(2000),
+  OUTBOX_BATCH_SIZE: z.coerce.number().int().min(1).max(200).default(20),
+  OUTBOX_MAX_ATTEMPTS: z.coerce.number().int().min(1).max(20).default(5),
+  OUTBOX_STALE_LOCK_MS: z.coerce.number().int().min(5000).max(600000).default(60000),
+  WORKER_HEALTH_PORT: z.coerce.number().int().min(0).max(65535).default(0),
+  LOG_LEVEL: z.enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent']).default('info'),
+});
+
+export function loadWorkerEnv(source = process.env) {
+  const parsed = workerEnvSchema.safeParse(source);
+  if (!parsed.success) {
+    const errors = parsed.error.flatten().fieldErrors;
+    console.error('Invalid worker environment configuration:', errors);
+    throw new Error('Worker environment validation failed');
+  }
+  return Object.freeze({
+    ...parsed.data,
+    isProduction: parsed.data.NODE_ENV === 'production',
+    isTest: parsed.data.NODE_ENV === 'test',
+  });
+}

@@ -1,0 +1,307 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { ALL_QUEUE_NAMES, OUTBOX_EVENT_TYPES, QUEUES } from '@supplysense/queue';
+import { computeBackoffMs, createOutboxDispatcher } from '../src/outbox/outboxDispatcher.js';
+import { buildProcessorRegistry } from '../src/processors/index.js';
+import { runJobLifecycle } from '../src/processors/shared.js';
+
+function createFakeOutboxModel(initialEvents) {
+  const store = initialEvents.map((e) => ({ ...e }));
+  const updates = [];
+
+  return {
+    store,
+    updates,
+    async findOneAndUpdate(query, update) {
+      const candidates = store.filter((e) => {
+        if (!Array.isArray(query.$or)) return false;
+        return query.$or.some((branch) => {
+          if (branch.status === 'pending') {
+            return e.status === 'pending' && e.nextAttemptAt <= branch.nextAttemptAt.$lte;
+          }
+          if (branch.status?.$exists === false) {
+            return e.status === undefined && e.publishedAt === null;
+          }
+          if (branch.status === 'processing') {
+            return e.status === 'processing' && e.lockedAt <= branch.lockedAt.$lte;
+          }
+          return false;
+        });
+      });
+      if (candidates.length === 0) return null;
+      candidates.sort((a, b) => a.createdAt - b.createdAt);
+      const doc = candidates[0];
+      Object.assign(doc, update.$set);
+      doc.attemptCount = (doc.attemptCount || 0) + (update.$inc?.attemptCount || 0);
+      return doc;
+    },
+    async updateOne(filter, update) {
+      const doc = store.find((e) => e._id === filter._id);
+      if (doc) Object.assign(doc, update.$set);
+      updates.push({ filter, update });
+    },
+  };
+}
+
+function createFakeProcessingJobModel(initialJobs = []) {
+  const store = initialJobs.map((j) => ({
+    ...j,
+    async save() {
+      this._savedCount = (this._savedCount || 0) + 1;
+    },
+  }));
+  return {
+    store,
+    async findOne(filter) {
+      return store.find((j) => j._id === filter._id && j.organizationId === filter.organizationId) || null;
+    },
+    async updateOne(filter, update) {
+      const doc = store.find((j) => j._id === filter._id && j.organizationId === filter.organizationId);
+      if (doc) Object.assign(doc, update.$set);
+    },
+  };
+}
+
+test('computeBackoffMs scales exponentially and caps at 60 seconds', () => {
+  assert.equal(computeBackoffMs(1), 2000);
+  assert.equal(computeBackoffMs(2), 4000);
+  assert.equal(computeBackoffMs(3), 8000);
+  assert.equal(computeBackoffMs(10), 60_000);
+});
+
+test('outboxDispatcher claims, enqueues, publishes, and recovers stale locks', async () => {
+  const now = new Date('2026-12-20T10:00:00Z');
+  const stale = new Date('2026-12-20T09:50:00Z');
+
+  const OutboxEvent = createFakeOutboxModel([
+    {
+      _id: 'evt-1',
+      organizationId: 'org-1',
+      eventType: OUTBOX_EVENT_TYPES.FORECAST_GENERATE_REQUESTED,
+      aggregateType: 'forecast_run',
+      aggregateId: 'agg-1',
+      status: 'pending',
+      attemptCount: 0,
+      maxAttempts: 3,
+      nextAttemptAt: new Date('2026-12-20T09:59:00Z'),
+      createdAt: new Date('2026-12-20T09:59:00Z'),
+      payload: { processingJobId: 'job-1', idempotencyKey: 'fc:1' },
+    },
+    {
+      _id: 'evt-stale',
+      organizationId: 'org-1',
+      eventType: OUTBOX_EVENT_TYPES.JOB_RETRY_REQUESTED,
+      aggregateType: 'processing_job',
+      aggregateId: 'job-2',
+      status: 'processing',
+      lockedAt: stale,
+      lockedBy: 'dead-worker',
+      attemptCount: 1,
+      maxAttempts: 3,
+      createdAt: new Date('2026-12-20T09:51:00Z'),
+      payload: { processingJobId: 'job-2', targetQueue: QUEUES.SUPPLIER_RISK, jobType: 'supplier_metrics_refresh', idempotencyKey: 'sr-retry-1' },
+    },
+  ]);
+
+  const ProcessingJob = createFakeProcessingJobModel([
+    { _id: 'job-1', organizationId: 'org-1', status: 'queued' },
+    { _id: 'job-2', organizationId: 'org-1', status: 'queued' },
+  ]);
+
+  const enqueuedCalls = [];
+  const dispatcher = createOutboxDispatcher({
+    OutboxEvent,
+    ProcessingJob,
+    workerId: 'worker-test',
+    staleLockMs: 60_000,
+    nowFn: () => now,
+    enqueueFn: async (args) => {
+      enqueuedCalls.push(args);
+      return { queueName: args.queueName, jobId: `bull-${args.idempotencyKey}` };
+    },
+  });
+
+  const results = await dispatcher.dispatchBatch();
+  assert.equal(results.length, 2);
+  assert.equal(enqueuedCalls[0].queueName, QUEUES.SUPPLIER_RISK);
+  assert.equal(enqueuedCalls[1].queueName, QUEUES.FORECASTING);
+  assert.equal(OutboxEvent.store[0].status, 'published');
+  assert.equal(OutboxEvent.store[1].status, 'published');
+  assert.equal(ProcessingJob.store[0].bullmqJobId, 'bull-fc:1');
+  assert.equal(ProcessingJob.store[1].bullmqJobId, 'bull-sr-retry-1');
+});
+
+test('outboxDispatcher retries with backoff and dead-letters after maxAttempts', async () => {
+  const now = new Date('2026-12-20T10:00:00Z');
+  const OutboxEvent = createFakeOutboxModel([
+    {
+      _id: 'evt-fail',
+      organizationId: 'org-1',
+      eventType: OUTBOX_EVENT_TYPES.ANOMALY_SCAN_REQUESTED,
+      aggregateType: 'scan',
+      aggregateId: 'a1',
+      status: 'pending',
+      attemptCount: 1,
+      maxAttempts: 2,
+      nextAttemptAt: now,
+      createdAt: now,
+      payload: { processingJobId: 'job-f', idempotencyKey: 'anom-1' },
+    },
+  ]);
+  const ProcessingJob = createFakeProcessingJobModel([
+    { _id: 'job-f', organizationId: 'org-1', status: 'queued' },
+  ]);
+
+  const dispatcher = createOutboxDispatcher({
+    OutboxEvent,
+    ProcessingJob,
+    nowFn: () => now,
+    enqueueFn: async () => {
+      throw new Error('Redis rediss://user:secret@host:6379 refused connection');
+    },
+  });
+
+  const [res] = await dispatcher.dispatchBatch();
+  assert.equal(res.status, 'dead_letter');
+  assert.equal(OutboxEvent.store[0].status, 'dead_letter');
+  assert.ok(!OutboxEvent.store[0].lastError.includes('secret'), 'Redis password must be redacted');
+  assert.equal(ProcessingJob.store[0].status, 'failed');
+  assert.equal(ProcessingJob.store[0].errorCode, 'OUTBOX_DISPATCH_EXHAUSTED');
+});
+
+test('runJobLifecycle skips cancelled, retries transient errors, and dead-letters with redacted logs', async () => {
+  const auditEvents = [];
+  const ProcessingJob = createFakeProcessingJobModel([
+    { _id: 'j-cancel', organizationId: 'org-1', status: 'cancelled' },
+    { _id: 'j-retry', organizationId: 'org-1', status: 'queued' },
+  ]);
+
+  const skip = await runJobLifecycle({
+    bullmqJob: { id: 'b1', queueName: QUEUES.FORECASTING, attemptsMade: 0, opts: { attempts: 3 }, data: { organizationId: 'org-1', processingJobId: 'j-cancel' } },
+    ProcessingJob,
+    recordAuditLog: async (e) => auditEvents.push(e),
+    handler: async () => { throw new Error('Should not run'); },
+  });
+  assert.equal(skip.skipped, true);
+
+  // Attempt 1 of 2 -> retries cleanly
+  const updates = [];
+  await assert.rejects(
+    runJobLifecycle({
+      bullmqJob: { id: 'b2', queueName: QUEUES.SUPPLIER_RISK, attemptsMade: 0, opts: { attempts: 2 }, data: { organizationId: 'org-1', processingJobId: 'j-retry' } },
+      ProcessingJob,
+      recordAuditLog: async (e) => auditEvents.push(e),
+      onJobUpdate: async (_orgId, doc) => updates.push({ status: doc.status, stage: doc.stage }),
+      handler: async () => { throw new Error('Transient timeout mongodb+srv://admin:pw@cluster'); },
+    }),
+  );
+  assert.equal(ProcessingJob.store[1].status, 'queued');
+  assert.equal(ProcessingJob.store[1].stage, 'retrying');
+  assert.equal(auditEvents.length, 0);
+  assert.ok(updates.some((u) => u.status === 'running'));
+  assert.ok(updates.some((u) => u.stage === 'retrying'));
+
+  // Attempt 2 of 2 -> marks failed + redacts URI + emits dead-letter audit log
+  await assert.rejects(
+    runJobLifecycle({
+      bullmqJob: { id: 'b2', queueName: QUEUES.SUPPLIER_RISK, attemptsMade: 1, opts: { attempts: 2 }, data: { organizationId: 'org-1', processingJobId: 'j-retry' } },
+      ProcessingJob,
+      recordAuditLog: async (e) => auditEvents.push(e),
+      handler: async () => {
+        const err = new Error('Fatal failure mongodb+srv://admin:pw@cluster');
+        err.code = 'DB_DOWN';
+        throw err;
+      },
+    }),
+  );
+  assert.equal(ProcessingJob.store[1].status, 'failed');
+  assert.equal(ProcessingJob.store[1].errorCode, 'DB_DOWN');
+  assert.ok(!ProcessingJob.store[1].safeMessage.includes('pw'));
+  assert.equal(auditEvents[0].action, 'job_failed_dead_letter');
+});
+
+test('processor registry covers all 11 queues and runs real MERN + pending AI handlers cleanly', async () => {
+  const notifications = [];
+  const docRecord = {
+    _id: 'doc-1',
+    organizationId: 'org-1',
+    storageKey: 'org-1/bill.pdf',
+    processingStatus: 'uploaded',
+    async save() { this._saved = true; },
+  };
+
+  const registry = buildProcessorRegistry({
+    models: {
+      Document: {
+        findOne: (f) => {
+          if (f.fileHash) {
+            return { lean: async () => null };
+          }
+          return Promise.resolve(f._id === 'doc-1' ? docRecord : null);
+        },
+      },
+      Supplier: {
+        find: () => ({
+          select: () => ({
+            lean: async () => [{ _id: 'sup-1', name: 'Apex Supply' }],
+          }),
+        }),
+      },
+      Organization: {
+        findById: () => ({
+          select: () => ({
+            lean: async () => ({ settings: { riskThresholds: { mediumMax: 0.35 } } }),
+          }),
+        }),
+      },
+    },
+    services: {
+      createNotification: async (n) => notifications.push(n),
+      generateRuleBasedRecommendations: async () => [{ _id: 'rec-1' }, { _id: 'rec-2' }],
+      recomputeSupplierMetrics: async () => ({ totalDeliveries: 5, lateDeliveryRate: 0.6 }),
+    },
+    storage: {
+      statObject: async () => ({ exists: true, size: 1024, sha256: 'abc123' }),
+    },
+  });
+
+  for (const name of ALL_QUEUE_NAMES) {
+    assert.equal(typeof registry[name], 'function', `Missing handler for ${name}`);
+  }
+
+  const noopProgress = async () => {};
+
+  const docRes = await registry[QUEUES.DOCUMENT_PROCESSING]({
+    data: { organizationId: 'org-1', documentId: 'doc-1' },
+    reportProgress: noopProgress,
+  });
+  assert.equal(docRes.status, 'awaiting_review');
+  assert.equal(docRecord.processingStatus, 'awaiting_review');
+
+  const optRes = await registry[QUEUES.PROCUREMENT_OPTIMIZATION]({
+    data: { organizationId: 'org-1' },
+    reportProgress: noopProgress,
+  });
+  assert.equal(optRes.status, 'completed');
+  assert.ok(optRes.safeMessage.includes('2 rule-based'));
+
+  const supRes = await registry[QUEUES.SUPPLIER_RISK]({
+    data: { organizationId: 'org-1' },
+    reportProgress: noopProgress,
+  });
+  assert.equal(supRes.status, 'completed');
+  assert.ok(notifications.some((n) => n.type === 'supplier_risk'));
+
+  const notifRes = await registry[QUEUES.NOTIFICATIONS]({
+    data: { organizationId: 'org-1', type: 'system', title: 'Hello', message: 'World' },
+    reportProgress: noopProgress,
+  });
+  assert.equal(notifRes.status, 'completed');
+
+  const fcRes = await registry[QUEUES.FORECASTING]({
+    data: { organizationId: 'org-1' },
+    reportProgress: noopProgress,
+  });
+  assert.equal(fcRes.status, 'awaiting_review');
+  assert.equal(fcRes.stage, 'pending_ai_phase');
+});

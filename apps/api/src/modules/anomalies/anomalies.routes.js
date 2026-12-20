@@ -5,11 +5,13 @@ import {
   PERMISSIONS,
   reviewAnomalySchema,
 } from '@supplysense/contracts';
-import { PriceAnomaly, ProcessingJob } from '../../database/models/index.js';
+import { OUTBOX_EVENT_TYPES, QUEUES } from '@supplysense/queue';
+import { PriceAnomaly } from '../../database/models/index.js';
 import { authenticate } from '../../middleware/auth.js';
 import { requirePermission } from '../../middleware/rbac.js';
 import { validate } from '../../middleware/validate.js';
 import { recordAuditLog } from '../../services/audit.service.js';
+import { enqueueJobWithOutbox, isQueueConfigured } from '../../services/queue.service.js';
 import { badRequest, notFound } from '../../utils/AppError.js';
 import { asyncHandler } from '../../utils/asyncHandler.js';
 
@@ -44,21 +46,25 @@ router.post(
   '/scan',
   requirePermission(PERMISSIONS.ANOMALIES_REVIEW),
   asyncHandler(async (req, res) => {
-    const job = await ProcessingJob.create({
+    const { job } = await enqueueJobWithOutbox({
       organizationId: req.tenant.organizationId,
       jobType: 'price_anomaly_scan',
-      stage: 'pending_worker_setup',
-      bullmqQueue: 'price-anomaly-detection',
-      status: 'queued',
+      bullmqQueue: QUEUES.PRICE_ANOMALY_DETECTION,
+      eventType: OUTBOX_EVENT_TYPES.ANOMALY_SCAN_REQUESTED,
+      aggregateType: 'price_anomaly_scan',
       idempotencyKey: `anomaly-${req.tenant.organizationId}-${crypto.randomUUID().slice(0, 8)}`,
       correlationId: req.correlationId,
-      safeMessage:
-        'Anomaly scan recorded. IsolationForest scoring runs once BullMQ + Python AI services are connected.',
       requestedByUserId: req.user.id,
+      safeMessage: isQueueConfigured()
+        ? 'Queued via transactional outbox for BullMQ worker. IsolationForest scoring unlocks in Phase C Python AI.'
+        : 'Anomaly scan recorded in outbox. IsolationForest scoring runs once Redis/BullMQ + Python AI services are connected.',
     });
     return res.status(202).json({
       phasePending: 'bullmq_and_python_ai',
-      message: 'Scan request queued in MongoDB. Connect BullMQ + Python AI services to execute.',
+      dispatchMode: isQueueConfigured() ? 'outbox_bullmq' : 'outbox_pending_redis',
+      message: isQueueConfigured()
+        ? 'Scan request queued via outbox for BullMQ worker.'
+        : 'Scan request queued in MongoDB outbox. Connect Redis + BullMQ worker and Python AI services to execute.',
       job: { ...job.toObject(), id: String(job._id) },
     });
   }),

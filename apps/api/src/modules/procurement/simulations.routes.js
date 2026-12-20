@@ -1,10 +1,13 @@
 import crypto from 'node:crypto';
 import express from 'express';
 import { createSimulationSchema, PERMISSIONS } from '@supplysense/contracts';
-import { ProcessingJob, SimulationRun } from '../../database/models/index.js';
+import { OUTBOX_EVENT_TYPES, QUEUES } from '@supplysense/queue';
+import { withTransaction } from '../../database/connection.js';
+import { SimulationRun } from '../../database/models/index.js';
 import { authenticate } from '../../middleware/auth.js';
 import { requirePermission } from '../../middleware/rbac.js';
 import { validate } from '../../middleware/validate.js';
+import { enqueueJobWithOutbox, isQueueConfigured } from '../../services/queue.service.js';
 import { notFound } from '../../utils/AppError.js';
 import { asyncHandler } from '../../utils/asyncHandler.js';
 
@@ -41,36 +44,51 @@ router.post(
   requirePermission(PERMISSIONS.SIMULATIONS_TRIGGER),
   validate(createSimulationSchema),
   asyncHandler(async (req, res) => {
-    const run = await SimulationRun.create({
-      organizationId: req.tenant.organizationId,
-      policyName: req.body.policyName,
-      startDate: new Date(req.body.startDate),
-      endDate: new Date(req.body.endDate),
-      randomSeed: req.body.randomSeed,
-      parameters: req.body.parameters,
-      isSimulated: true,
-      status: 'queued',
-    });
+    const { run, job } = await withTransaction(async (session) => {
+      const [createdRun] = await SimulationRun.create(
+        [
+          {
+            organizationId: req.tenant.organizationId,
+            policyName: req.body.policyName,
+            startDate: new Date(req.body.startDate),
+            endDate: new Date(req.body.endDate),
+            randomSeed: req.body.randomSeed,
+            parameters: req.body.parameters,
+            isSimulated: true,
+            status: 'queued',
+          },
+        ],
+        { session },
+      );
 
-    const job = await ProcessingJob.create({
-      organizationId: req.tenant.organizationId,
-      jobType: 'simulation_backtest',
-      stage: 'pending_worker_setup',
-      entityType: 'simulation_run',
-      entityId: run._id,
-      bullmqQueue: 'simulation',
-      status: 'queued',
-      idempotencyKey: `sim-${run._id}-${crypto.randomUUID().slice(0, 8)}`,
-      correlationId: req.correlationId,
-      safeMessage:
-        'Saved in MongoDB. BullMQ worker and Python policy simulation engine are scheduled for a later phase.',
-      requestedByUserId: req.user.id,
+      const { job: createdJob } = await enqueueJobWithOutbox({
+        organizationId: req.tenant.organizationId,
+        jobType: 'simulation_backtest',
+        bullmqQueue: QUEUES.SIMULATION,
+        eventType: OUTBOX_EVENT_TYPES.SIMULATION_RUN_REQUESTED,
+        aggregateType: 'simulation_run',
+        aggregateId: createdRun._id,
+        entityType: 'simulation_run',
+        entityId: createdRun._id,
+        idempotencyKey: `sim-${createdRun._id}-${crypto.randomUUID().slice(0, 8)}`,
+        correlationId: req.correlationId,
+        requestedByUserId: req.user.id,
+        safeMessage: isQueueConfigured()
+          ? 'Queued via transactional outbox for BullMQ worker. Policy backtest engine unlocks in Phase C Python AI.'
+          : 'Saved in MongoDB outbox. BullMQ worker and Python policy simulation engine are scheduled for later execution.',
+        payload: { simulationRunId: String(createdRun._id) },
+        session,
+      });
+
+      return { run: createdRun, job: createdJob };
     });
 
     return res.status(202).json({
       phasePending: 'bullmq_and_python_ai',
-      message:
-        'Simulation request recorded. Policy backtesting executes once BullMQ workers and the Python simulation service are connected.',
+      dispatchMode: isQueueConfigured() ? 'outbox_bullmq' : 'outbox_pending_redis',
+      message: isQueueConfigured()
+        ? 'Simulation request queued via outbox for BullMQ worker.'
+        : 'Simulation request recorded in outbox. Policy backtesting executes once Redis/BullMQ workers and Python simulation services are connected.',
       simulation: { ...run.toObject(), id: String(run._id) },
       job: { ...job.toObject(), id: String(job._id) },
     });

@@ -1,0 +1,18 @@
+{
+  "name": "@supplysense/queue",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "main": "./src/index.js",
+  "exports": {
+    ".": "./src/index.js"
+  },
+  "scripts": {
+    "test": "node --test tests/*.test.js",
+    "lint": "node --check src/index.js && node --check src/constants.js && node --check src/redis.js && node --check src/jobs.js && node --check src/cache.js && node --check src/events.js"
+  },
+  "dependencies": {
+    "bullmq": "^5.34.3",
+    "ioredis": "^5.4.2"
+  }
+}

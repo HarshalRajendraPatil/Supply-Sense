@@ -1,4 +1,4 @@
-import { apiDownload, apiRequest } from './client.js';
+import { apiDownload, apiEventStream, apiRequest } from './client.js';
 
 /**
  * Single readable map of all SupplySense backend endpoints.
@@ -146,6 +146,7 @@ export const intelligenceApi = {
 export const jobsApi = {
   list: (limit = 50) => apiRequest(`/jobs?limit=${limit}`),
   retry: (id) => apiRequest(`/jobs/${id}/retry`, { method: 'POST' }),
+  stream: (handlers) => apiEventStream('/jobs/stream', handlers),
 };
 
 export const notificationsApi = {

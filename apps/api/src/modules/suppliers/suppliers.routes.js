@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import express from 'express';
 import {
   createSupplierSchema,
@@ -6,6 +7,7 @@ import {
   PERMISSIONS,
   updateSupplierSchema,
 } from '@supplysense/contracts';
+import { OUTBOX_EVENT_TYPES, QUEUES } from '@supplysense/queue';
 import { escapeRegExp } from '@supplysense/utils';
 import {
   Delivery,
@@ -20,6 +22,7 @@ import { authenticate } from '../../middleware/auth.js';
 import { requirePermission } from '../../middleware/rbac.js';
 import { validate } from '../../middleware/validate.js';
 import { recordAuditLog } from '../../services/audit.service.js';
+import { enqueueJobWithOutbox, isQueueConfigured } from '../../services/queue.service.js';
 import { badRequest, notFound } from '../../utils/AppError.js';
 import { asyncHandler } from '../../utils/asyncHandler.js';
 import { buildPaginatedResponse, resolveSort } from '../../utils/pagination.js';
@@ -244,6 +247,42 @@ router.get(
 
     const metrics = await recomputeSupplierMetrics(req.tenant.organizationId, supplier._id);
     return res.json({ metrics });
+  }),
+);
+
+router.post(
+  '/:id/metrics/refresh',
+  requirePermission(PERMISSIONS.SUPPLIERS_WRITE),
+  asyncHandler(async (req, res) => {
+    if (!objectIdSchema.safeParse(req.params.id).success) throw badRequest('Invalid supplier ID');
+    const supplier = await Supplier.findOne({
+      _id: req.params.id,
+      organizationId: req.tenant.organizationId,
+    }).lean();
+    if (!supplier) throw notFound('Supplier not found');
+
+    const { job } = await enqueueJobWithOutbox({
+      organizationId: req.tenant.organizationId,
+      jobType: 'supplier_metrics_refresh',
+      bullmqQueue: QUEUES.SUPPLIER_RISK,
+      eventType: OUTBOX_EVENT_TYPES.SUPPLIER_METRICS_REQUESTED,
+      aggregateType: 'supplier',
+      aggregateId: supplier._id,
+      entityType: 'supplier',
+      entityId: supplier._id,
+      idempotencyKey: `sup-risk-${supplier._id}-${crypto.randomUUID().slice(0, 8)}`,
+      correlationId: req.correlationId,
+      requestedByUserId: req.user.id,
+      safeMessage: isQueueConfigured()
+        ? 'Supplier metrics refresh queued via outbox for BullMQ worker.'
+        : 'Supplier metrics refresh saved in outbox. Connect Redis + BullMQ worker to process asynchronously.',
+      payload: { supplierId: String(supplier._id) },
+    });
+
+    return res.status(202).json({
+      dispatchMode: isQueueConfigured() ? 'outbox_bullmq' : 'outbox_pending_redis',
+      job: { ...job.toObject(), id: String(job._id) },
+    });
   }),
 );
 

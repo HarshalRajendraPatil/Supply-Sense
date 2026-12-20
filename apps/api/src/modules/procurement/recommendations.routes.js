@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import express from 'express';
 import {
   generateRecommendationsSchema,
@@ -7,6 +8,7 @@ import {
   PERMISSIONS,
   recommendationDecisionSchema,
 } from '@supplysense/contracts';
+import { OUTBOX_EVENT_TYPES, QUEUES } from '@supplysense/queue';
 import { withTransaction } from '../../database/connection.js';
 import {
   ProcurementRecommendation,
@@ -19,6 +21,7 @@ import { requirePermission } from '../../middleware/rbac.js';
 import { validate } from '../../middleware/validate.js';
 import { recordAuditLog } from '../../services/audit.service.js';
 import { createNotification } from '../../services/notification.service.js';
+import { enqueueJobWithOutbox, isQueueConfigured } from '../../services/queue.service.js';
 import { badRequest, notFound } from '../../utils/AppError.js';
 import { asyncHandler } from '../../utils/asyncHandler.js';
 import { buildPaginatedResponse } from '../../utils/pagination.js';
@@ -74,6 +77,31 @@ router.post(
   requirePermission(PERMISSIONS.RECOMMENDATIONS_GENERATE),
   validate(generateRecommendationsSchema),
   asyncHandler(async (req, res) => {
+    if (req.body.async) {
+      const { job } = await enqueueJobWithOutbox({
+        organizationId: req.tenant.organizationId,
+        jobType: 'procurement_optimization',
+        bullmqQueue: QUEUES.PROCUREMENT_OPTIMIZATION,
+        eventType: OUTBOX_EVENT_TYPES.RECOMMENDATION_GENERATE_REQUESTED,
+        aggregateType: 'procurement_recommendation_run',
+        idempotencyKey: `rec-gen-${req.tenant.organizationId}-${crypto.randomUUID().slice(0, 8)}`,
+        correlationId: req.correlationId,
+        requestedByUserId: req.user.id,
+        safeMessage: isQueueConfigured()
+          ? 'Rule-based recommendation generation queued via outbox for BullMQ worker.'
+          : 'Recommendation run saved in outbox. Connect Redis + BullMQ worker to process asynchronously.',
+        payload: {
+          warehouseId: req.body.warehouseId || null,
+          lookbackDays: req.body.lookbackDays,
+          horizonDays: req.body.horizonDays,
+        },
+      });
+      return res.status(202).json({
+        dispatchMode: isQueueConfigured() ? 'outbox_bullmq' : 'outbox_pending_redis',
+        job: { ...job.toObject(), id: String(job._id) },
+      });
+    }
+
     const created = await generateRuleBasedRecommendations({
       organizationId: req.tenant.organizationId,
       warehouseId: req.body.warehouseId || null,

@@ -120,3 +120,118 @@ export async function apiDownload(path, fallbackFileName = 'document') {
   link.remove();
   URL.revokeObjectURL(url);
 }
+
+/**
+ * Parses an SSE chunk buffer into `{ event, data }` frames, ignoring comment heartbeats.
+ */
+function parseSseFrames(buffer) {
+  const chunks = buffer.split(/\r?\n\r?\n/);
+  const remainder = chunks.pop() || '';
+  const frames = [];
+
+  for (const chunk of chunks) {
+    let eventName = 'message';
+    const dataLines = [];
+    for (const line of chunk.split(/\r?\n/)) {
+      if (!line || line.startsWith(':')) continue;
+      if (line.startsWith('event:')) eventName = line.slice(6).trim();
+      else if (line.startsWith('data:')) dataLines.push(line.slice(5).trimStart());
+    }
+    if (dataLines.length > 0) {
+      const rawData = dataLines.join('\n');
+      try {
+        frames.push({ event: eventName, data: JSON.parse(rawData) });
+      } catch {
+        frames.push({ event: eventName, data: rawData });
+      }
+    }
+  }
+
+  return { frames, remainder };
+}
+
+/**
+ * Authenticated Server-Sent Events consumer using `fetch()` streaming instead of
+ * native `EventSource` so the in-memory Bearer JWT header stays strictly off URLs.
+ * Automatically refreshes on 401 and reconnects with exponential backoff.
+ */
+export function apiEventStream(path, { onEvent, onStatus, signal } = {}) {
+  const url = path.startsWith('/api') ? path : `/api/v1${path}`;
+  let attempt = 0;
+  let stopped = false;
+
+  const stopCheck = () => stopped || Boolean(signal?.aborted);
+
+  async function sleep(ms) {
+    if (stopCheck()) return;
+    await new Promise((resolve) => {
+      const timer = setTimeout(resolve, ms);
+      signal?.addEventListener('abort', () => {
+        clearTimeout(timer);
+        resolve();
+      }, { once: true });
+    });
+  }
+
+  async function connectLoop() {
+    while (!stopCheck()) {
+      onStatus?.(attempt === 0 ? 'connecting' : 'reconnecting');
+      try {
+        const headers = { Accept: 'text/event-stream' };
+        if (memoryAccessToken) headers.Authorization = `Bearer ${memoryAccessToken}`;
+
+        const res = await fetch(url, {
+          method: 'GET',
+          credentials: 'include',
+          headers,
+          signal,
+        });
+
+        if (res.status === 401) {
+          const refreshed = await attemptRefresh();
+          if (!refreshed?.accessToken) {
+            onStatus?.('disconnected');
+            onUnauthorizedHandler?.();
+            return;
+          }
+          continue;
+        }
+
+        if (!res.ok || !res.body) {
+          throw new Error(`SSE stream failed (${res.status})`);
+        }
+
+        attempt = 0;
+        onStatus?.('connected');
+
+        const reader = res.body.getReader();
+        const decoder = new TextDecoder();
+        let buffer = '';
+
+        while (!stopCheck()) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+          const { frames, remainder } = parseSseFrames(buffer);
+          buffer = remainder;
+          for (const frame of frames) {
+            onEvent?.(frame.event, frame.data);
+          }
+        }
+      } catch (err) {
+        if (stopCheck() || err?.name === 'AbortError') break;
+        onStatus?.('reconnecting');
+      }
+
+      if (stopCheck()) break;
+      attempt += 1;
+      await sleep(Math.min(15_000, 1_000 * 2 ** Math.min(attempt - 1, 4)));
+    }
+    onStatus?.('disconnected');
+  }
+
+  connectLoop();
+  return () => {
+    stopped = true;
+  };
+}

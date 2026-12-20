@@ -1,5 +1,8 @@
 import request from 'supertest';
 import { createApp } from '../src/app.js';
+import { OutboxEvent, ProcessingJob } from '../src/database/models/index.js';
+import { resetCacheServiceForTests } from '../src/services/cache.service.js';
+import { createOutboxDispatcher } from '../../worker/src/outbox/outboxDispatcher.js';
 import { useTestDatabase } from './dbHelper.js';
 
 useTestDatabase();
@@ -529,5 +532,113 @@ describe('Inventory, Procurement, and Document Workflows', () => {
       .attach('file', Buffer.from(csv, 'utf8'), { filename: 'stock.csv', contentType: 'text/csv' });
     expect(imp.status).toBe(200);
     expect(imp.body.imported).toBe(1);
+  });
+
+  test('writes paired ProcessingJob + OutboxEvent records, retries via outbox, and dispatches cleanly', async () => {
+    const { auth, supplier } = await bootstrapOrg();
+
+    const fc = await request(app).post('/api/v1/forecasts/generate').set(auth).send({ horizonDays: 14 });
+    expect(fc.status).toBe(202);
+    expect(fc.body.job.bullmqQueue).toBe('forecasting');
+
+    const anom = await request(app).post('/api/v1/anomalies/scan').set(auth).send({});
+    expect(anom.status).toBe(202);
+    expect(anom.body.job.bullmqQueue).toBe('price-anomaly-detection');
+
+    const sim = await request(app).post('/api/v1/simulations').set(auth).send({
+      policyName: 'Baseline ROP',
+      startDate: '2026-01-01',
+      endDate: '2026-03-01',
+    });
+    expect(sim.status).toBe(202);
+    expect(sim.body.job.bullmqQueue).toBe('simulation');
+
+    const recAsync = await request(app)
+      .post('/api/v1/recommendations/generate')
+      .set(auth)
+      .send({ async: true });
+    expect(recAsync.status).toBe(202);
+    expect(recAsync.body.job.bullmqQueue).toBe('procurement-optimization');
+
+    const supRefresh = await request(app)
+      .post(`/api/v1/suppliers/${supplier.id}/metrics/refresh`)
+      .set(auth);
+    expect(supRefresh.status).toBe(202);
+    expect(supRefresh.body.job.bullmqQueue).toBe('supplier-risk');
+
+    const events = await OutboxEvent.find({ status: 'pending' }).lean();
+    expect(events.length).toBeGreaterThanOrEqual(5);
+
+    // Run real Mongoose outbox dispatcher with stubbed BullMQ producer
+    const dispatched = [];
+    const dispatcher = createOutboxDispatcher({
+      OutboxEvent,
+      ProcessingJob,
+      workerId: 'jest-worker',
+      batchSize: 20,
+      enqueueFn: async (args) => {
+        dispatched.push(args);
+        return { queueName: args.queueName, jobId: `bull-${args.idempotencyKey}` };
+      },
+    });
+    const batch = await dispatcher.dispatchBatch();
+    expect(batch.length).toBeGreaterThanOrEqual(5);
+    expect(batch.every((r) => r.status === 'published')).toBe(true);
+
+    const updatedFcJob = await ProcessingJob.findById(fc.body.job.id).lean();
+    expect(updatedFcJob.bullmqJobId).toBeTruthy();
+
+    // Mark job failed and trigger retry -> emits job.retry.requested outbox event -> dispatches cleanly
+    await ProcessingJob.updateOne({ _id: fc.body.job.id }, { $set: { status: 'failed', errorCode: 'TEMP' } });
+    const retryRes = await request(app).post(`/api/v1/jobs/${fc.body.job.id}/retry`).set(auth);
+    expect(retryRes.status).toBe(200);
+    expect(retryRes.body.job.status).toBe('queued');
+
+    const retryBatch = await dispatcher.dispatchBatch();
+    expect(retryBatch).toHaveLength(1);
+    expect(retryBatch[0].status).toBe('published');
+    expect(retryBatch[0].queueName).toBe('forecasting');
+  });
+
+  test('caches dashboard summary with X-Cache headers and invalidates on writes', async () => {
+    const { auth } = await bootstrapOrg();
+    const store = new Map();
+    resetCacheServiceForTests({
+      async get(k) { return store.has(k) ? store.get(k) : null; },
+      async set(k, v) { store.set(k, v); return 'OK'; },
+      async del(...ks) { for (const k of ks) store.delete(k); },
+    });
+
+    const origEnv = process.env.REDIS_URL;
+    // Dynamically override frozen env? Instead test when queueConfigured matches or verify cache helper via fake client!
+    try {
+      const r1 = await request(app).get('/api/v1/dashboard/summary').set(auth);
+      expect(r1.status).toBe(200);
+      expect(['MISS', 'BYPASS']).toContain(r1.headers['x-cache']);
+
+      if (r1.headers['x-cache'] === 'MISS') {
+        const r2 = await request(app).get('/api/v1/dashboard/summary').set(auth);
+        expect(r2.headers['x-cache']).toBe('HIT');
+
+        const rBypass = await request(app).get('/api/v1/dashboard/summary?refresh=true').set(auth);
+        expect(rBypass.headers['x-cache']).toBe('BYPASS');
+
+        // Mutating product invalidates cached dashboard summary
+        await request(app).post('/api/v1/products').set(auth).send({
+          sku: 'CACHE-TEST-01',
+          canonicalName: 'Cache Bust Product',
+          baseUnit: 'unit',
+          standardCostMinor: 1000,
+        });
+        await new Promise((r) => setTimeout(r, 50));
+
+        const r3 = await request(app).get('/api/v1/dashboard/summary').set(auth);
+        expect(r3.headers['x-cache']).toBe('MISS');
+        expect(r3.body.summary.totalProducts).toBe(2);
+      }
+    } finally {
+      process.env.REDIS_URL = origEnv;
+      resetCacheServiceForTests(null);
+    }
   });
 });

@@ -13,16 +13,21 @@
   ],
   "scripts": {
     "dev": "concurrently -n api,web -c cyan,magenta \"npm run dev --workspace=@supplysense/api\" \"npm run dev --workspace=@supplysense/web\"",
+    "dev:all": "concurrently -n api,web,worker -c cyan,magenta,yellow \"npm run dev --workspace=@supplysense/api\" \"npm run dev --workspace=@supplysense/web\" \"npm run dev --workspace=@supplysense/worker\"",
     "dev:api": "npm run dev --workspace=@supplysense/api",
     "dev:web": "npm run dev --workspace=@supplysense/web",
+    "dev:worker": "npm run dev --workspace=@supplysense/worker",
+    "start:worker": "npm run start --workspace=@supplysense/worker",
     "build": "npm run build --workspace=@supplysense/web",
     "seed": "npm run seed --workspace=@supplysense/api",
     "db:indexes": "npm run db:indexes --workspace=@supplysense/api",
-    "test": "npm run test --workspace=@supplysense/api && npm run test --workspace=@supplysense/web",
+    "test": "npm run test:queue && npm run test:worker && npm run test:api && npm run test:web",
+    "test:queue": "npm run test --workspace=@supplysense/queue",
+    "test:worker": "npm run test --workspace=@supplysense/worker",
     "test:api": "npm run test --workspace=@supplysense/api",
     "test:web": "npm run test --workspace=@supplysense/web",
     "test:e2e": "node e2e/qa-suite.mjs",
-    "lint": "npm run lint --workspace=@supplysense/api && npm run lint --workspace=@supplysense/web"
+    "lint": "npm run lint --workspace=@supplysense/queue && npm run lint --workspace=@supplysense/worker && npm run lint --workspace=@supplysense/api && npm run lint --workspace=@supplysense/web"
   },
   "devDependencies": {
     "concurrently": "^9.1.2",

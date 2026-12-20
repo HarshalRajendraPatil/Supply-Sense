@@ -222,6 +222,12 @@ async function run() {
       path.join(ROOT, 'apps/api/src/database/connection.js')
     );
     const { createApp } = await import(path.join(ROOT, 'apps/api/src/app.js'));
+    const { closeCacheConnections } = await import(
+      path.join(ROOT, 'apps/api/src/services/cache.service.js')
+    );
+    const { closeJobStreamConnections } = await import(
+      path.join(ROOT, 'apps/api/src/services/jobStream.service.js')
+    );
     await connectDatabase();
     const app = createApp();
     apiServer = await new Promise((resolve) => {
@@ -324,8 +330,12 @@ async function run() {
       '/settings',
     ];
     for (const r of routes) {
-      await page.goto(`${WEB_ORIGIN}${r}`, { waitUntil: 'networkidle' });
+      await page.goto(`${WEB_ORIGIN}${r}`, { waitUntil: r === '/jobs' ? 'domcontentloaded' : 'networkidle' });
       await waitForPageSettled(page);
+      if (r === '/jobs') {
+        await page.getByText('Live', { exact: true }).waitFor({ timeout: 5000 });
+        await shot(page, '11_jobs_live_sse.png');
+      }
       const res = await checkOverflow(page, `route-${r}-light-desktop`, report);
       const hasHeading = await page.locator('h1').count();
       if (hasHeading > 0 && res.overflowX <= 1) pass(`Route ${r} loaded cleanly`);
@@ -616,11 +626,19 @@ async function run() {
       process.exitCode = 1;
     }
 
+    await closeJobStreamConnections();
+    await closeCacheConnections();
     await disconnectDatabase();
   } finally {
     if (browser) await browser.close();
-    if (webServer) webServer.close();
-    if (apiServer) apiServer.close();
+    if (webServer) {
+      webServer.closeAllConnections?.();
+      webServer.close();
+    }
+    if (apiServer) {
+      apiServer.closeAllConnections?.();
+      apiServer.close();
+    }
     if (replSet) await replSet.stop();
   }
 }

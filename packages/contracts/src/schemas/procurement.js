@@ -75,6 +75,7 @@ export const generateRecommendationsSchema = z.object({
   warehouseId: objectIdSchema.optional(),
   lookbackDays: z.number().int().min(7).max(365).default(30),
   horizonDays: z.number().int().min(7).max(180).default(14),
+  async: z.boolean().default(false),
 });
 
 export const modifyRecommendationSchema = z.object({

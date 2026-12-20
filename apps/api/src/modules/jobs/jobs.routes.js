@@ -1,9 +1,13 @@
 import express from 'express';
 import { objectIdSchema, paginationQuerySchema, PERMISSIONS } from '@supplysense/contracts';
+import { serializePublicJobEvent } from '@supplysense/queue';
+import { withTransaction } from '../../database/connection.js';
 import { ProcessingJob } from '../../database/models/index.js';
 import { authenticate } from '../../middleware/auth.js';
 import { requirePermission } from '../../middleware/rbac.js';
 import { validate } from '../../middleware/validate.js';
+import { emitJobEvent, subscribeToOrgJobs } from '../../services/jobStream.service.js';
+import { enqueueRetryOutbox, isQueueConfigured } from '../../services/queue.service.js';
 import { badRequest, notFound } from '../../utils/AppError.js';
 import { asyncHandler } from '../../utils/asyncHandler.js';
 import { buildPaginatedResponse } from '../../utils/pagination.js';
@@ -11,25 +15,48 @@ import { buildPaginatedResponse } from '../../utils/pagination.js';
 const router = express.Router();
 router.use(authenticate);
 
-function serializePublicJob(job) {
-  // Never expose raw Redis/BullMQ internals or stack traces per PRD Section 10.10.
-  return {
-    id: String(job._id),
-    jobType: job.jobType,
-    stage: job.stage,
-    entityType: job.entityType,
-    entityId: job.entityId ? String(job.entityId) : null,
-    status: job.status,
-    attemptCount: job.attemptCount,
-    progress: job.progress,
-    errorCode: job.errorCode,
-    safeMessage: job.safeMessage,
-    correlationId: job.correlationId,
-    createdAt: job.createdAt,
-    startedAt: job.startedAt,
-    completedAt: job.completedAt,
-  };
-}
+// SSE stream must be declared BEFORE `/:id` so Express does not treat "stream" as an ObjectId
+router.get(
+  '/stream',
+  requirePermission(PERMISSIONS.JOBS_READ),
+  asyncHandler(async (req, res) => {
+    res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-cache, no-transform');
+    res.setHeader('Connection', 'keep-alive');
+    res.setHeader('X-Accel-Buffering', 'no');
+    res.flushHeaders?.();
+
+    const writeEvent = (eventName, data) => {
+      if (res.writableEnded) return;
+      res.write(`event: ${eventName}\ndata: ${JSON.stringify(data)}\n\n`);
+    };
+
+    writeEvent('ready', {
+      mode: isQueueConfigured() ? 'redis_pubsub' : 'local_events',
+      timestamp: new Date().toISOString(),
+    });
+
+    const unsubscribe = await subscribeToOrgJobs(req.tenant.organizationId, (jobPayload) => {
+      writeEvent('job', jobPayload);
+    });
+
+    const heartbeat = setInterval(() => {
+      if (!res.writableEnded) res.write(': heartbeat\n\n');
+    }, 25_000);
+    heartbeat.unref?.();
+
+    let closed = false;
+    const cleanup = () => {
+      if (closed) return;
+      closed = true;
+      clearInterval(heartbeat);
+      unsubscribe().catch(() => {});
+    };
+
+    req.on('close', cleanup);
+    res.on('close', cleanup);
+  }),
+);
 
 router.get(
   '/',
@@ -52,7 +79,7 @@ router.get(
 
     return res.json(
       buildPaginatedResponse({
-        items: items.map(serializePublicJob),
+        items: items.map(serializePublicJobEvent),
         total,
         page,
         limit,
@@ -71,7 +98,7 @@ router.get(
       organizationId: req.tenant.organizationId,
     }).lean();
     if (!job) throw notFound('Job not found');
-    return res.json({ job: serializePublicJob(job) });
+    return res.json({ job: serializePublicJobEvent(job) });
   }),
 );
 
@@ -80,24 +107,39 @@ router.post(
   requirePermission(PERMISSIONS.JOBS_RETRY),
   asyncHandler(async (req, res) => {
     if (!objectIdSchema.safeParse(req.params.id).success) throw badRequest('Invalid job ID');
-    const job = await ProcessingJob.findOne({
-      _id: req.params.id,
-      organizationId: req.tenant.organizationId,
+    const updatedJob = await withTransaction(async (session) => {
+      const job = await ProcessingJob.findOne({
+        _id: req.params.id,
+        organizationId: req.tenant.organizationId,
+      }).session(session);
+      if (!job) throw notFound('Job not found');
+      if (job.status !== 'failed') {
+        throw badRequest('Only failed jobs can be retried', 'JOB_NOT_RETRYABLE');
+      }
+
+      job.status = 'queued';
+      job.errorCode = null;
+      job.progress = 0;
+      job.stage = isQueueConfigured() ? 'outbox_pending' : 'pending_worker_setup';
+      job.attemptCount += 1;
+      job.completedAt = null;
+      job.safeMessage = isQueueConfigured()
+        ? 'Re-queued via outbox for BullMQ worker execution.'
+        : 'Re-queued in MongoDB outbox. Execution resumes once Redis/BullMQ workers are connected.';
+      await job.save({ session });
+
+      await enqueueRetryOutbox({
+        job,
+        correlationId: req.correlationId,
+        requestedByUserId: req.user.id,
+        session,
+      });
+
+      return job;
     });
-    if (!job) throw notFound('Job not found');
-    if (job.status !== 'failed') {
-      throw badRequest('Only failed jobs can be retried', 'JOB_NOT_RETRYABLE');
-    }
 
-    job.status = 'queued';
-    job.errorCode = null;
-    job.stage = 'pending_worker_setup';
-    job.attemptCount += 1;
-    job.safeMessage =
-      'Re-queued in MongoDB. Execution resumes once BullMQ workers are connected.';
-    await job.save();
-
-    return res.json({ job: serializePublicJob(job) });
+    emitJobEvent(req.tenant.organizationId, updatedJob).catch(() => {});
+    return res.json({ job: serializePublicJobEvent(updatedJob) });
   }),
 );
 

@@ -13,7 +13,11 @@ flowchart LR
   MW --> Routes["Domain Routes\n(*.routes.js)"]
   Routes --> Ctrl["Controller\n(*.controller.js)"]
   Ctrl --> Svc["Domain Service\n(*.service.js + withTransaction)"]
-  Svc --> DB["MongoDB Atlas\n(34 Mongoose Models)"]
+  Svc --> DB["MongoDB Atlas\n(34 Mongoose Models + outboxEvents)"]
+  DB --> Dispatch["Outbox Dispatcher\n(apps/worker/src/outbox)"]
+  Dispatch --> Redis["Redis / BullMQ\n(11 Canonical Queues)"]
+  Redis --> Workers["BullMQ Workers\n(apps/worker/src/processors)"]
+  Workers --> DB
 ```
 
 ## Module Structure
@@ -41,7 +45,17 @@ flowchart LR
 3. **Transactions:** `withTransaction` wraps org registration, inventory movements, deliveries, document approval, recommendation decisions, and product merges.
 4. **Equal-Intent Light & Dark Themes:** `<meta name="color-scheme" content="light dark">` + CSS `light-dark()` design tokens + 2-state header toggle + 3-state Settings selector.
 
+## Phase B — Queues & Background Worker (`packages/queue`, `apps/worker`)
+- **`packages/queue` (`@supplysense/queue`):** Shared registry of all 11 canonical queue names, `OUTBOX_EVENT_TO_QUEUE` routing map, BullMQ-safe `redis://` / `rediss://` (TLS) connection factory (`maxRetriesPerRequest: null`, `enableReadyCheck: false`, credential redaction), colon-safe `buildBullmqJobId`, and idempotent `enqueueQueueJob` / `closeAllQueues`.
+- **`apps/api/src/services/queue.service.js`:** Writes `ProcessingJob` + `OutboxEvent` atomically inside MongoDB transactions (`enqueueJobWithOutbox`, `enqueueRetryOutbox`) across documents, forecasts, anomalies, simulations, async recommendations (`async: true`), supplier metrics refresh (`POST /suppliers/:id/metrics/refresh`), and job retries (`POST /jobs/:id/retry`).
+- **`apps/worker/src/outbox/outboxDispatcher.js`:** Multi-worker-safe atomic claim loop (`status: pending | processing | published | dead_letter`), stale-lock recovery, exponential retry backoff (2s → 60s cap), dead-letter handling (`OUTBOX_DISPATCH_EXHAUSTED`), and dynamic `job.retry.requested` routing.
+- **`apps/worker/src/processors/`:** Shared `runJobLifecycle` wrapper (progress sync, cancellation skip, retry vs final dead-letter audit log, credential redaction) + real MERN processors (`document-processing`, `procurement-optimization`, `supplier-risk`, `notifications`, `data-import`) + honest `pending_ai_phase` handlers for Phase C queues (`product-matching`, `forecasting`, `price-anomaly-detection`, `llm-report-generation`, `simulation`, `model-monitoring`).
+
 ## Extension Seams for Next Phases
 - **Storage:** Replace `LocalStorageAdapter` in `apps/api/src/services/storage/storageAdapter.js` with S3/MinIO.
-- **Queues:** Attach an outbox dispatcher reading `outboxEvents` to push BullMQ jobs (`apps/worker/`).
-- **Python AI/ML:** Implement private FastAPI services (`ai-services/`) and call them from Node.js BullMQ workers; persist validated outputs into existing MongoDB collections (`demandForecasts`, `priceAnomalies`, `supplierRiskPredictions`, `simulationRuns`, `modelVersions`).
+- **Email Delivery:** Add pluggable SMTP/console email adapter driven by the `notifications` BullMQ queue.
+- **Python AI/ML:** Implement private FastAPI services (`ai-services/`) and call them from the existing Node.js BullMQ workers in `apps/worker/src/processors/handlers/`; persist validated outputs into existing MongoDB collections (`demandForecasts`, `priceAnomalies`, `supplierRiskPredictions`, `simulationRuns`, `modelVersions`).
+
+## Caching & Real-Time SSE Streaming
+- **Redis Caching:** `packages/queue/src/cache.js` + `apps/api/src/services/cache.service.js` cache `/api/v1/dashboard/summary` per tenant (`ss:cache:org:<orgId>:dashboard:summary`, `45s` TTL, `X-Cache` header), failing open to MongoDB on errors and auto-invalidating via `invalidateDashboardOnWrite` middleware + worker completion hooks.
+- **SSE Live Jobs:** `GET /api/v1/jobs/stream` uses a single shared Redis Pub/Sub subscriber (`apps/api/src/services/jobStream.service.js`) subscribing lazily to `ss:events:jobs:org:<orgId>`. The frontend (`apiEventStream` in `apps/web/src/api/client.js`) streams via `fetch()` with Bearer JWT + silent refresh + exponential reconnect.

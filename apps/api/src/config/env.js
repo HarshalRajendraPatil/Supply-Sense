@@ -8,6 +8,9 @@ const envSchema = z.object({
   API_PUBLIC_URL: z.string().default('http://localhost:4000'),
   MONGODB_URI: z.string().min(1).optional(),
   MONGODB_DB_NAME: z.string().default('supplysense'),
+  REDIS_URL: z.string().min(1).optional(),
+  OUTBOX_MAX_ATTEMPTS: z.coerce.number().int().min(1).max(20).default(5),
+  DASHBOARD_CACHE_TTL_SECONDS: z.coerce.number().int().min(0).max(3600).default(45),
   JWT_ACCESS_SECRET: z
     .string()
     .min(16, 'JWT_ACCESS_SECRET must be at least 16 characters')
@@ -57,6 +60,7 @@ export const env = Object.freeze({
   ...data,
   isProduction: data.NODE_ENV === 'production',
   isTest: data.NODE_ENV === 'test',
+  queueConfigured: Boolean(data.REDIS_URL),
   cookieSecure: data.NODE_ENV === 'production' ? true : Boolean(data.COOKIE_SECURE),
   maxUploadBytes: data.MAX_UPLOAD_SIZE_MB * 1024 * 1024,
   frontendOrigins: data.FRONTEND_ORIGIN.split(',').map((o) => o.trim()).filter(Boolean),

@@ -1,17 +1,18 @@
 import crypto from 'node:crypto';
 import express from 'express';
 import { PERMISSIONS, triggerForecastSchema } from '@supplysense/contracts';
+import { OUTBOX_EVENT_TYPES, QUEUES } from '@supplysense/queue';
 import { normalizeSku } from '@supplysense/utils';
 import {
   DemandForecast,
   ModelPerformanceSnapshot,
   ModelVersion,
-  ProcessingJob,
   Product,
 } from '../../database/models/index.js';
 import { authenticate } from '../../middleware/auth.js';
 import { requirePermission } from '../../middleware/rbac.js';
 import { validate } from '../../middleware/validate.js';
+import { enqueueJobWithOutbox, isQueueConfigured } from '../../services/queue.service.js';
 import { notFound } from '../../utils/AppError.js';
 import { asyncHandler } from '../../utils/asyncHandler.js';
 
@@ -40,22 +41,29 @@ router.post(
   requirePermission(PERMISSIONS.FORECASTS_TRIGGER),
   validate(triggerForecastSchema),
   asyncHandler(async (req, res) => {
-    const job = await ProcessingJob.create({
+    const { job } = await enqueueJobWithOutbox({
       organizationId: req.tenant.organizationId,
       jobType: 'demand_forecasting',
-      stage: 'pending_worker_setup',
-      bullmqQueue: 'forecasting',
-      status: 'queued',
+      bullmqQueue: QUEUES.FORECASTING,
+      eventType: OUTBOX_EVENT_TYPES.FORECAST_GENERATE_REQUESTED,
+      aggregateType: 'forecast_run',
       idempotencyKey: `forecast-${req.tenant.organizationId}-${crypto.randomUUID().slice(0, 8)}`,
       correlationId: req.correlationId,
-      safeMessage:
-        'Forecast run recorded. XGBoost quantile regression executes once BullMQ workers and the Python AI service are connected.',
       requestedByUserId: req.user.id,
+      safeMessage: isQueueConfigured()
+        ? 'Queued via transactional outbox for BullMQ worker. XGBoost quantile predictions unlock in Phase C Python AI.'
+        : 'Forecast run recorded in outbox. XGBoost quantile regression executes once Redis/BullMQ workers and Python AI services are connected.',
+      payload: {
+        horizonDays: req.body.horizonDays,
+        sku: req.body.sku || null,
+      },
     });
     return res.status(202).json({
       phasePending: 'bullmq_and_python_ai',
-      message:
-        'Forecast request queued in MongoDB. Connect BullMQ + Python AI services to execute predictions.',
+      dispatchMode: isQueueConfigured() ? 'outbox_bullmq' : 'outbox_pending_redis',
+      message: isQueueConfigured()
+        ? 'Forecast request queued via outbox for BullMQ worker.'
+        : 'Forecast request queued in MongoDB outbox. Connect Redis + BullMQ worker and Python AI services to execute predictions.',
       job: { ...job.toObject(), id: String(job._id) },
     });
   }),

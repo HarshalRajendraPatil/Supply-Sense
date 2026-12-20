@@ -4,6 +4,16 @@
   "private": true,
   "type": "module",
   "main": "./src/server.js",
+  "exports": {
+    ".": "./src/app.js",
+    "./db": "./src/database/connection.js",
+    "./models": "./src/database/models/index.js",
+    "./services/audit": "./src/services/audit.service.js",
+    "./services/notification": "./src/services/notification.service.js",
+    "./services/storage": "./src/services/storage/storageAdapter.js",
+    "./services/procurement": "./src/modules/procurement/procurement.service.js",
+    "./services/suppliers": "./src/modules/suppliers/suppliers.service.js"
+  },
   "scripts": {
     "dev": "node --watch src/server.js",
     "start": "node src/server.js",
@@ -14,6 +24,7 @@
   },
   "dependencies": {
     "@supplysense/contracts": "*",
+    "@supplysense/queue": "*",
     "@supplysense/utils": "*",
     "bcryptjs": "^2.4.3",
     "cookie-parser": "^1.4.7",
