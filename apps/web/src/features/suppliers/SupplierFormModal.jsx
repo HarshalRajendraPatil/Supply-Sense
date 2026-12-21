@@ -63,7 +63,7 @@ export function SupplierFormModal({ open, onClose, supplier = null, onSuccess })
     try {
       const payload = {
         ...form,
-        quotedLeadTimeDays: Number(form.quotedLeadTimeDays || 7),
+        quotedLeadTimeDays: form.quotedLeadTimeDays === '' ? 7 : Number(form.quotedLeadTimeDays),
         ...(isEditing ? { status: form.status } : {}),
       };
       if (isEditing) {

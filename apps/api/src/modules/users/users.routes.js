@@ -6,6 +6,7 @@ import { authenticate } from '../../middleware/auth.js';
 import { validate } from '../../middleware/validate.js';
 import { badRequest, notFound } from '../../utils/AppError.js';
 import { asyncHandler } from '../../utils/asyncHandler.js';
+import { getRefreshCookieOptions, REFRESH_COOKIE_NAME } from '../../utils/tokens.js';
 
 const router = express.Router();
 router.use(authenticate);
@@ -19,9 +20,9 @@ router.patch(
 
     if (req.body.name !== undefined) user.name = req.body.name;
     if (req.body.notificationPreferences) {
+      const currentPrefs = user.notificationPreferences?.toObject?.() || {};
       user.notificationPreferences = {
-        ...user.notificationPreferences.toObject?.(),
-        ...user.notificationPreferences,
+        ...currentPrefs,
         ...req.body.notificationPreferences,
       };
     }
@@ -58,7 +59,9 @@ router.post(
       { $set: { revokedAt: new Date() } },
     );
 
-    return res.json({ message: 'Password updated successfully' });
+    const { maxAge: _maxAge, ...clearOpts } = getRefreshCookieOptions();
+    res.clearCookie(REFRESH_COOKIE_NAME, clearOpts);
+    return res.json({ message: 'Password updated successfully. Please sign in again.', sessionRevoked: true });
   }),
 );
 

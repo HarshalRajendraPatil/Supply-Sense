@@ -1,8 +1,9 @@
-import { Document, ProcessingJob } from '../../database/models/index.js';
+import { escapeRegExp } from '@supplysense/utils';
+import { Document, ProcessingJob, Supplier } from '../../database/models/index.js';
 import { recordAuditLog } from '../../services/audit.service.js';
-import { getStorageAdapter } from '../../services/storage/storageAdapter.js';
+import { getStorageAdapterForDriver } from '../../services/storage/storageAdapter.js';
 import { sanitizeFileName } from '../../utils/fileValidation.js';
-import { buildPaginatedResponse } from '../../utils/pagination.js';
+import { buildPaginatedResponse, resolveSort } from '../../utils/pagination.js';
 import { toPublicDoc } from '../../utils/serialize.js';
 import { findTenantEntityOrThrow } from '../../utils/tenantGuards.js';
 import {
@@ -20,21 +21,48 @@ export async function uploadBinary(req, res) {
     documentId: req.params.id,
     token: String(req.query.token || ''),
     rawBody: req.body,
+    preloadedDoc: req.uploadDocument || null,
   });
   return res.status(200).json(result);
 }
 
 export async function listDocuments(req, res) {
-  const { page, limit } = req.query;
+  const { page, limit, search, sortBy, sortOrder } = req.query;
   const filter = { organizationId: req.tenant.organizationId };
   if (req.query.documentType) filter.documentType = String(req.query.documentType);
   if (req.query.processingStatus) filter.processingStatus = String(req.query.processingStatus);
+
+  if (search) {
+    const rx = new RegExp(escapeRegExp(search), 'i');
+    const matchingSuppliers = await Supplier.find({
+      organizationId: req.tenant.organizationId,
+      $or: [{ name: rx }, { code: rx }],
+    })
+      .select('_id')
+      .lean();
+    filter.$or = [
+      { originalFileName: rx },
+      { documentType: rx },
+      { processingStatus: rx },
+      { 'extraction.invoiceNumber': rx },
+      ...(matchingSuppliers.length > 0
+        ? [{ supplierId: { $in: matchingSuppliers.map((s) => s._id) } }]
+        : []),
+    ];
+  }
+
+  const sort = resolveSort(
+    sortBy,
+    sortOrder,
+    ['originalFileName', 'documentType', 'fileSize', 'processingStatus', 'createdAt'],
+    { createdAt: -1 },
+  );
 
   const [items, total] = await Promise.all([
     Document.find(filter)
       .populate('supplierId', 'name code')
       .populate('uploadedByUserId', 'name email')
-      .sort({ createdAt: -1 })
+      .sort(sort)
       .skip((page - 1) * limit)
       .limit(limit)
       .lean(),
@@ -98,12 +126,43 @@ export async function getDocumentStatus(req, res) {
   });
 }
 
-export async function downloadDocument(req, res) {
+export async function downloadDocument(req, res, next) {
   const doc = await findTenantEntityOrThrow(Document, req.tenant.organizationId, req.params.id, {
     label: 'Document',
   });
-  const stream = getStorageAdapter().createReadStream(doc.storageKey);
+  const adapter = getStorageAdapterForDriver(doc.storageDriver);
+  const safeFileName = sanitizeFileName(doc.originalFileName);
 
+  if (req.query.mode === 'url') {
+    const presigned = await adapter.createPresignedDownloadUrl({
+      storageKey: doc.storageKey,
+      fileName: safeFileName,
+      mimeType: doc.mimeType,
+      ttlSeconds: 300,
+    });
+    await recordAuditLog({
+      organizationId: req.tenant.organizationId,
+      userId: req.user.id,
+      entityType: 'document',
+      entityId: String(doc._id),
+      action: 'document_downloaded',
+      correlationId: req.correlationId,
+    });
+    if (presigned) {
+      return res.json({ download: presigned });
+    }
+    return res.json({
+      download: {
+        mode: 'stream',
+        method: 'GET',
+        url: `/api/v1/documents/${doc._id}/download`,
+        fileName: safeFileName,
+        contentType: doc.mimeType,
+      },
+    });
+  }
+
+  const stream = await adapter.getReadStream(doc.storageKey);
   await recordAuditLog({
     organizationId: req.tenant.organizationId,
     userId: req.user.id,
@@ -112,9 +171,13 @@ export async function downloadDocument(req, res) {
     action: 'document_downloaded',
     correlationId: req.correlationId,
   });
+  stream.on('error', (err) => {
+    if (!res.headersSent) next(err);
+    else res.destroy(err);
+  });
 
   res.setHeader('Content-Type', doc.mimeType);
-  res.setHeader('Content-Disposition', `attachment; filename="${sanitizeFileName(doc.originalFileName)}"`);
+  res.setHeader('Content-Disposition', `attachment; filename="${safeFileName}"`);
   res.setHeader('X-Content-Type-Options', 'nosniff');
   stream.pipe(res);
 }

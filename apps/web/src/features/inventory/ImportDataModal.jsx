@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { inventoryApi } from '../../api/endpoints.js';
 import { useToast } from '../../context/ToastContext.jsx';
 import { Button, Field, Input, Modal, Select } from '../../components/ui/index.js';
@@ -9,6 +9,13 @@ export function ImportDataModal({ open, onClose, onSuccess }) {
   const [file, setFile] = useState(null);
   const [result, setResult] = useState(null);
   const [submitting, setSubmitting] = useState(false);
+
+  useEffect(() => {
+    if (!open) {
+      setFile(null);
+      setResult(null);
+    }
+  }, [open]);
 
   async function handleSubmit(e) {
     e.preventDefault();
@@ -31,7 +38,15 @@ export function ImportDataModal({ open, onClose, onSuccess }) {
     <Modal open={open} onClose={onClose} title="Import CSV or XLSX Data">
       <form onSubmit={handleSubmit} className="space-y-4">
         <Field label="Dataset type" htmlFor="imp-type">
-          <Select id="imp-type" value={mode} onChange={(e) => setMode(e.target.value)}>
+          <Select
+            id="imp-type"
+            value={mode}
+            onChange={(e) => {
+              setMode(e.target.value);
+              setFile(null);
+              setResult(null);
+            }}
+          >
             <option value="inventory">Inventory Movements (sku, warehouse_code, quantity, movement_type)</option>
             <option value="sales">Sales History (sku, warehouse_code, date, quantity_sold, availability_status)</option>
           </Select>
@@ -49,6 +64,11 @@ export function ImportDataModal({ open, onClose, onSuccess }) {
                 Row {err.row}: {err.message}
               </p>
             ))}
+            {result.errors?.length > 5 && (
+              <p className="m-0 italic" style={{ color: 'var(--text-muted)' }}>
+                + {result.errors.length - 5} more row error(s)
+              </p>
+            )}
           </div>
         )}
         <div className="flex justify-end gap-2 pt-2">

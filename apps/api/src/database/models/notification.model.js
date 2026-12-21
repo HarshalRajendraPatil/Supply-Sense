@@ -17,6 +17,10 @@ const notificationSchema = new mongoose.Schema(
     link: { type: String, default: '' },
     dedupeKey: { type: String, default: null },
     isRead: { type: Boolean, default: false },
+    readByUserIds: {
+      type: [{ type: mongoose.Schema.Types.ObjectId, ref: 'User' }],
+      default: [],
+    },
     readAt: { type: Date, default: null },
     resolvedAt: { type: Date, default: null },
   },
@@ -24,6 +28,13 @@ const notificationSchema = new mongoose.Schema(
 );
 
 notificationSchema.index({ organizationId: 1, isRead: 1, createdAt: -1 });
-notificationSchema.index({ organizationId: 1, dedupeKey: 1 }, { sparse: true });
+notificationSchema.index(
+  { organizationId: 1, dedupeKey: 1 },
+  {
+    unique: true,
+    partialFilterExpression: { dedupeKey: { $type: 'string' }, resolvedAt: null },
+    name: 'uniq_org_active_dedupe_key',
+  },
+);
 
 export const Notification = mongoose.model('Notification', notificationSchema);

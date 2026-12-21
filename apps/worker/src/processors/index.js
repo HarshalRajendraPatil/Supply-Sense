@@ -17,6 +17,7 @@ export function buildProcessorRegistry({
   models,
   services,
   storage,
+  getStorageForDriver = null,
   emailService = null,
   frontendOrigin = 'http://localhost:5173',
   logger = null,
@@ -27,6 +28,7 @@ export function buildProcessorRegistry({
     [QUEUES.DOCUMENT_PROCESSING]: createDocumentProcessor({
       Document: models.Document,
       storage,
+      getStorageForDriver,
     }),
     [QUEUES.PRODUCT_MATCHING]: aiPending.productMatching,
     [QUEUES.FORECASTING]: aiPending.forecasting,

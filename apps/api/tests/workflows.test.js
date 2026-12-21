@@ -1,6 +1,6 @@
 import request from 'supertest';
 import { createApp } from '../src/app.js';
-import { OutboxEvent, ProcessingJob } from '../src/database/models/index.js';
+import { Notification, OutboxEvent, ProcessingJob } from '../src/database/models/index.js';
 import { resetCacheServiceForTests } from '../src/services/cache.service.js';
 import { createOutboxDispatcher } from '../../worker/src/outbox/outboxDispatcher.js';
 import { useTestDatabase } from './dbHelper.js';
@@ -455,12 +455,17 @@ describe('Inventory, Procurement, and Document Workflows', () => {
     expect(selfSuspend.status).toBe(400);
     expect(selfSuspend.body.error.code).toBe('CANNOT_SUSPEND_SELF');
 
-    // Warehouse edit -> archive -> restore
+    // Warehouse edit -> block archive when stocked -> archive/restore empty warehouse
     const whEdit = await request(app).patch(`/api/v1/warehouses/${warehouse.id}`).set(auth).send({ name: 'Renamed Hub' });
     expect(whEdit.body.warehouse.name).toBe('Renamed Hub');
-    const whArch = await request(app).delete(`/api/v1/warehouses/${warehouse.id}`).set(auth);
+    const whArchBlocked = await request(app).delete(`/api/v1/warehouses/${warehouse.id}`).set(auth);
+    expect(whArchBlocked.status).toBe(400);
+    expect(whArchBlocked.body.error.code).toBe('WAREHOUSE_HAS_STOCK');
+
+    const emptyWh = (await request(app).post('/api/v1/warehouses').set(auth).send({ name: 'Temp Hub', code: 'TMP-01' })).body.warehouse;
+    const whArch = await request(app).delete(`/api/v1/warehouses/${emptyWh.id}`).set(auth);
     expect(whArch.body.warehouse.status).toBe('archived');
-    const whRest = await request(app).patch(`/api/v1/warehouses/${warehouse.id}`).set(auth).send({ status: 'active' });
+    const whRest = await request(app).patch(`/api/v1/warehouses/${emptyWh.id}`).set(auth).send({ status: 'active' });
     expect(whRest.body.warehouse.status).toBe('active');
   });
 
@@ -664,7 +669,8 @@ describe('Inventory, Procurement, and Document Workflows', () => {
     const inviteEvt = await OutboxEvent.findOne({ 'payload.emailTemplate': 'org_invite' }).lean();
     expect(inviteEvt).toBeTruthy();
     expect(inviteEvt.payload.to).toBe('buyer@workflow.test');
-    expect(inviteEvt.payload.templateData.temporaryPassword).toBeTruthy();
+    expect(inviteEvt.payload.templateData.temporaryPassword).toBeUndefined();
+    expect(inviteEvt.payload.templateData.setupUrl).toContain('/reset-password?token=');
 
     // 3. Low/critical stock movement queues alert email fan-out (deduplicated)
     const move = await request(app).post('/api/v1/inventory/movements').set(auth).send({
@@ -822,5 +828,621 @@ describe('Inventory, Procurement, and Document Workflows', () => {
         lineItems: [{ description: 'Item', quantity: 1, unitPriceMinor: 100 }],
       });
     expect(foreignInv.status).toBe(404);
+  });
+
+  test('supports S3 presigned upload/download lifecycle with magic-byte validation & auto-cleanup', async () => {
+    const { Readable } = await import('node:stream');
+    const { S3StorageAdapter, StorageError, sha256Hex } = await import('@supplysense/storage');
+    const { resetStorageAdapter } = await import('../src/services/storage/storageAdapter.js');
+    const { Document } = await import('../src/database/models/index.js');
+
+    const { auth, supplier } = await bootstrapOrg();
+    const bucket = new Map();
+    const fakeS3Client = {
+      async send(cmd) {
+        const name = cmd.constructor.name;
+        if (name === 'PutObjectCommand') {
+          bucket.set(cmd.input.Key, { body: cmd.input.Body, contentType: cmd.input.ContentType });
+          return {};
+        }
+        if (name === 'GetObjectCommand') {
+          const entry = bucket.get(cmd.input.Key);
+          if (!entry) {
+            const e = new Error('NoSuchKey');
+            e.name = 'NoSuchKey';
+            e.$metadata = { httpStatusCode: 404 };
+            throw e;
+          }
+          return { ContentType: entry.contentType, Body: Readable.from([entry.body]) };
+        }
+        if (name === 'DeleteObjectCommand') {
+          bucket.delete(cmd.input.Key);
+          return {};
+        }
+        return {};
+      },
+      destroy() {},
+    };
+
+    const s3Adapter = new S3StorageAdapter(
+      { bucket: 'test-bucket', region: 'auto', accessKeyId: 'ak', secretAccessKey: 'sk' },
+      {
+        client: fakeS3Client,
+        signUrlFn: async (_c, cmd) => `https://r2.example/${cmd.input.Bucket}/${cmd.input.Key}?X-Amz-Signature=ok`,
+      },
+    );
+
+    resetStorageAdapter(s3Adapter);
+    try {
+      // 1. Spoofed PDF uploaded directly to presigned S3 -> complete rejects AND deletes object
+      const initBad = await request(app).post('/api/v1/documents/upload/initiate').set(auth).send({
+        documentType: 'invoice',
+        originalFileName: 'spoof.pdf',
+        mimeType: 'application/pdf',
+        fileSize: 64,
+        supplierId: supplier.id,
+      });
+      expect(initBad.status).toBe(201);
+      expect(initBad.body.upload.mode).toBe('presigned_s3');
+      expect(initBad.body.document.storageDriver).toBe('s3');
+
+      await s3Adapter.putObject(initBad.body.document.storageKey, Buffer.from('NOT-A-PDF'), {
+        contentType: 'application/pdf',
+      });
+      const completeBad = await request(app)
+        .post(`/api/v1/documents/${initBad.body.document.id}/upload/complete`)
+        .set(auth);
+      expect(completeBad.status).toBe(400);
+      expect(completeBad.body.error.code).toBe('INVALID_FILE_SIGNATURE');
+      expect(bucket.has(initBad.body.document.storageKey)).toBe(false);
+      const badDoc = await Document.findById(initBad.body.document.id).lean();
+      expect(badDoc.processingStatus).toBe('failed');
+
+      // 2. Valid PDF uploaded to S3 -> completes, streams download, returns presigned GET URL, blocks local proxy PUT
+      const initOk = await request(app).post('/api/v1/documents/upload/initiate').set(auth).send({
+        documentType: 'invoice',
+        originalFileName: 'real.pdf',
+        mimeType: 'application/pdf',
+        fileSize: 40,
+        supplierId: supplier.id,
+      });
+      const pdfBytes = Buffer.from('%PDF-1.4\n% S3 integration ok\n%%EOF\n');
+      await s3Adapter.putObject(initOk.body.document.storageKey, pdfBytes, {
+        contentType: 'application/pdf',
+      });
+
+      const localPutBlocked = await request(app)
+        .put(`/api/v1/documents/${initOk.body.document.id}/upload/binary?token=fake`)
+        .set('Content-Type', 'application/pdf')
+        .send(pdfBytes);
+      expect(localPutBlocked.status).toBe(400);
+      expect(localPutBlocked.body.error.code).toBe('UNSUPPORTED_UPLOAD_MODE');
+
+      const completeOk = await request(app)
+        .post(`/api/v1/documents/${initOk.body.document.id}/upload/complete`)
+        .set(auth);
+      expect(completeOk.status).toBe(200);
+      expect(completeOk.body.document.fileHash).toBe(sha256Hex(pdfBytes));
+
+      const presignedDl = await request(app)
+        .get(`/api/v1/documents/${initOk.body.document.id}/download?mode=url`)
+        .set(auth);
+      expect(presignedDl.status).toBe(200);
+      expect(presignedDl.body.download.mode).toBe('presigned_s3');
+      expect(presignedDl.body.download.url).toContain('X-Amz-Signature=ok');
+
+      const streamDl = await request(app)
+        .get(`/api/v1/documents/${initOk.body.document.id}/download`)
+        .set(auth);
+      expect(streamDl.status).toBe(200);
+      expect(streamDl.headers['x-content-type-options']).toBe('nosniff');
+      expect(Buffer.from(streamDl.body).equals(pdfBytes)).toBe(true);
+      expect(StorageError).toBeDefined();
+
+      const health = await request(app).get('/api/v1/health');
+      expect(health.body.storage).toBeDefined();
+    } finally {
+      const { default: fsMod } = await import('node:fs/promises');
+      const { default: osMod } = await import('node:os');
+      const { default: pathMod } = await import('node:path');
+      const { LocalStorageAdapter } = await import('../src/services/storage/localStorageAdapter.js');
+      const restoredDir = await fsMod.mkdtemp(pathMod.join(osMod.tmpdir(), 'supplysense-restore-storage-'));
+      resetStorageAdapter(new LocalStorageAdapter(restoredDir));
+    }
+  });
+
+  test('supports product specs, PO-restricted single-record partial deliveries with edits, PO archiving, and searchable audit diffs', async () => {
+    const { auth, warehouse, product, supplier } = await bootstrapOrg();
+
+    // 1. Product specifications (create, validation guard, update with mixed field, and audit diff)
+    const badSpec = await request(app).post('/api/v1/products').set(auth).send({
+      sku: 'BAD-SPEC',
+      canonicalName: 'Bad Spec Product',
+      specifications: { 'bad.key': 'oops' },
+    });
+    expect(badSpec.status).toBe(400);
+
+    const specProdRes = await request(app).post('/api/v1/products').set(auth).send({
+      sku: 'SPEC-01',
+      canonicalName: 'Smart Flow Valve',
+      category: 'Hydraulics',
+      baseUnit: 'unit',
+      standardCostMinor: 15000,
+      specifications: { voltage: '24V', pressureBar: 12, waterproof: true },
+    });
+    expect(specProdRes.status).toBe(201);
+    expect(specProdRes.body.product.specifications).toEqual({
+      voltage: '24V',
+      pressureBar: 12,
+      waterproof: true,
+    });
+    const specProd = specProdRes.body.product;
+
+    const specUpdateRes = await request(app)
+      .patch(`/api/v1/products/${specProd.id}`)
+      .set(auth)
+      .send({
+        standardCostMinor: 18000,
+        specifications: { voltage: '48V', pressureBar: 12, waterproof: true, ipRating: 'IP67' },
+      });
+    expect(specUpdateRes.status).toBe(200);
+    expect(specUpdateRes.body.product.specifications.voltage).toBe('48V');
+    expect(specUpdateRes.body.product.specifications.ipRating).toBe('IP67');
+
+    // Create an extra unrelated product that is NOT on the PO
+    const unrelatedRes = await request(app).post('/api/v1/products').set(auth).send({
+      sku: 'UNREL-99',
+      canonicalName: 'Unrelated Catalog Item',
+      baseUnit: 'unit',
+      standardCostMinor: 5000,
+    });
+    const unrelatedProd = unrelatedRes.body.product;
+
+    // 2. Create 2-line PO and confirm
+    const poRes = await request(app).post('/api/v1/purchase-orders').set(auth).send({
+      orderNumber: 'PO-FIX-01',
+      supplierId: supplier.id,
+      warehouseId: warehouse.id,
+      promisedDeliveryDate: '2099-06-01',
+      currency: 'INR',
+      lineItems: [
+        { productId: product.id, description: 'Industrial Sensor X', quantity: 10, unitPriceMinor: 24000, taxPercent: 18 },
+        { productId: specProd.id, description: 'Smart Flow Valve', quantity: 5, unitPriceMinor: 18000, taxPercent: 12 },
+      ],
+    });
+    expect(poRes.status).toBe(201);
+    const poId = poRes.body.purchaseOrder.id;
+
+    // Cannot archive draft PO
+    const badArchDraft = await request(app).post(`/api/v1/purchase-orders/${poId}/archive`).set(auth);
+    expect(badArchDraft.status).toBe(400);
+    expect(badArchDraft.body.error.code).toBe('PO_NOT_ARCHIVABLE');
+
+    await request(app).patch(`/api/v1/purchase-orders/${poId}/status`).set(auth).send({ status: 'confirmed' });
+
+    // 3. Reject un-ordered product, duplicate product entry, empty delivery, and over-delivery
+    const unOrderedDel = await request(app).post('/api/v1/deliveries').set(auth).send({
+      purchaseOrderId: poId,
+      actualDeliveryDate: '2099-05-30',
+      deliveredItems: [{ productId: unrelatedProd.id, quantityDelivered: 2 }],
+    });
+    expect(unOrderedDel.status).toBe(400);
+    expect(unOrderedDel.body.error.code).toBe('PRODUCT_NOT_ON_PO');
+
+    const dupItemDel = await request(app).post('/api/v1/deliveries').set(auth).send({
+      purchaseOrderId: poId,
+      actualDeliveryDate: '2099-05-30',
+      deliveredItems: [
+        { productId: product.id, quantityDelivered: 1 },
+        { productId: product.id, quantityDelivered: 2 },
+      ],
+    });
+    expect(dupItemDel.status).toBe(400);
+    expect(dupItemDel.body.error.code).toBe('DUPLICATE_DELIVERY_ITEM');
+
+    const emptyDel = await request(app).post('/api/v1/deliveries').set(auth).send({
+      purchaseOrderId: poId,
+      actualDeliveryDate: '2099-05-30',
+      deliveredItems: [{ productId: product.id, quantityDelivered: 0 }],
+    });
+    expect(emptyDel.status).toBe(400);
+    expect(emptyDel.body.error.code).toBe('EMPTY_DELIVERY');
+
+    const overDel = await request(app).post('/api/v1/deliveries').set(auth).send({
+      purchaseOrderId: poId,
+      actualDeliveryDate: '2099-05-30',
+      deliveredItems: [{ productId: product.id, quantityDelivered: 11 }],
+    });
+    expect(overDel.status).toBe(400);
+    expect(overDel.body.error.code).toBe('QUANTITY_EXCEEDS_ORDERED');
+
+    // 4. First partial delivery (4 of 10 sensors, 0 of 5 valves) -> 201 creates single record
+    const part1 = await request(app).post('/api/v1/deliveries').set(auth).send({
+      purchaseOrderId: poId,
+      actualDeliveryDate: '2099-05-30',
+      deliveredItems: [
+        { productId: product.id, quantityDelivered: 4 },
+        { productId: specProd.id, quantityDelivered: 0 },
+      ],
+      receiveIntoInventory: true,
+      notes: 'Shipment 1',
+    });
+    expect(part1.status).toBe(201);
+    expect(part1.body.delivery.deliveryStatus).toBe('partial');
+    const deliveryId = part1.body.delivery.id;
+
+    // PO detail shows per-item delivery statuses & remaining quantities
+    const poDetailPartial = await request(app).get(`/api/v1/purchase-orders/${poId}`).set(auth);
+    expect(poDetailPartial.status).toBe(200);
+    expect(poDetailPartial.body.purchaseOrder.status).toBe('partially_received');
+    const sensorLine = poDetailPartial.body.purchaseOrder.lineItems.find((l) => l.productId.sku === 'SEN-01');
+    const valveLine = poDetailPartial.body.purchaseOrder.lineItems.find((l) => l.productId.sku === 'SPEC-01');
+    expect(sensorLine.deliveryStatus).toBe('partially_received');
+    expect(sensorLine.remainingQuantity).toBe(6);
+    expect(valveLine.deliveryStatus).toBe('pending');
+    expect(valveLine.remainingQuantity).toBe(5);
+    expect(poDetailPartial.body.purchaseOrder.delivery.id).toBe(deliveryId);
+
+    // 5. Follow-up POST for same PO updates the EXISTING delivery instead of creating a duplicate!
+    const part2 = await request(app).post('/api/v1/deliveries').set(auth).send({
+      purchaseOrderId: poId,
+      actualDeliveryDate: '2099-05-31',
+      deliveredItems: [{ productId: product.id, quantityDelivered: 2 }],
+      receiveIntoInventory: true,
+      notes: 'Shipment 2',
+    });
+    expect(part2.status).toBe(200);
+    expect(part2.body.updated).toBe(true);
+    expect(part2.body.delivery.id).toBe(deliveryId);
+
+    const listDels = await request(app).get(`/api/v1/deliveries?purchaseOrderId=${poId}`).set(auth);
+    expect(listDels.body.items).toHaveLength(1);
+    expect(listDels.body.items[0].deliveredTotal).toBe(6);
+    expect(listDels.body.items[0].orderedTotal).toBe(15);
+
+    // 6. Edit partial delivery via PATCH (adjust sensors 6 -> 5, valves 0 -> 5) -> inventory delta applied
+    const editPart = await request(app).patch(`/api/v1/deliveries/${deliveryId}`).set(auth).send({
+      actualDeliveryDate: '2099-05-31',
+      deliveredItems: [
+        { productId: product.id, quantityDelivered: 5, qualityIssue: true, notes: '1 damaged' },
+        { productId: specProd.id, quantityDelivered: 5 },
+      ],
+    });
+    expect(editPart.status).toBe(200);
+    expect(editPart.body.delivery.deliveryStatus).toBe('partial');
+
+    const invSensorMid = await request(app).get('/api/v1/inventory/SEN-01').set(auth);
+    const invValveMid = await request(app).get('/api/v1/inventory/SPEC-01').set(auth);
+    expect(invSensorMid.body.balances[0].onHandQuantity).toBe(5);
+    expect(invValveMid.body.balances[0].onHandQuantity).toBe(5);
+
+    // Complete delivery via PATCH (sensors 5 -> 10, valves 5 -> 5)
+    const completeDel = await request(app).patch(`/api/v1/deliveries/${deliveryId}`).set(auth).send({
+      actualDeliveryDate: '2099-06-01',
+      deliveredItems: [
+        { productId: product.id, quantityDelivered: 10 },
+        { productId: specProd.id, quantityDelivered: 5 },
+      ],
+    });
+    expect(completeDel.status).toBe(200);
+    expect(completeDel.body.delivery.deliveryStatus).toBe('on_time');
+    expect(completeDel.body.supplierMetrics.deliveredOrders).toBe(1);
+
+    // Still strictly 1 Delivery record for this PO
+    const listDelsFinal = await request(app).get(`/api/v1/deliveries?purchaseOrderId=${poId}`).set(auth);
+    expect(listDelsFinal.body.items).toHaveLength(1);
+
+    // Finalized delivery cannot be edited again
+    const editFinal = await request(app).patch(`/api/v1/deliveries/${deliveryId}`).set(auth).send({
+      notes: 'Should fail',
+    });
+    expect(editFinal.status).toBe(400);
+    expect(editFinal.body.error.code).toBe('DELIVERY_NOT_EDITABLE');
+
+    // Final PO detail shows both line items Received
+    const poDetailDone = await request(app).get(`/api/v1/purchase-orders/${poId}`).set(auth);
+    expect(poDetailDone.body.purchaseOrder.status).toBe('received');
+    expect(poDetailDone.body.purchaseOrder.lineItems.every((l) => l.deliveryStatus === 'received')).toBe(true);
+
+    // 7. Archive & restore completed PO
+    const archived = await request(app).post(`/api/v1/purchase-orders/${poId}/archive`).set(auth);
+    expect(archived.status).toBe(200);
+    expect(archived.body.purchaseOrder.isArchived).toBe(true);
+
+    const activePos = await request(app).get('/api/v1/purchase-orders').set(auth);
+    expect(activePos.body.items.some((p) => p.id === poId)).toBe(false);
+
+    const allPos = await request(app).get('/api/v1/purchase-orders?includeArchived=true').set(auth);
+    expect(allPos.body.items.some((p) => p.id === poId && p.isArchived === true)).toBe(true);
+
+    const dupArch = await request(app).post(`/api/v1/purchase-orders/${poId}/archive`).set(auth);
+    expect(dupArch.status).toBe(409);
+
+    const restored = await request(app).post(`/api/v1/purchase-orders/${poId}/restore`).set(auth);
+    expect(restored.status).toBe(200);
+    expect(restored.body.purchaseOrder.isArchived).toBe(false);
+
+    // 8. Audit log search, filters, sorting, and exact field diffs
+    const prodAudit = await request(app)
+      .get('/api/v1/audit?entityType=product&action=product_updated&search=SPEC-01')
+      .set(auth);
+    expect(prodAudit.status).toBe(200);
+    expect(prodAudit.body.items).toHaveLength(1);
+    const changes = prodAudit.body.items[0].changes;
+    expect(changes.some((c) => c.field === 'specifications.voltage' && c.before === '24V' && c.after === '48V')).toBe(true);
+    expect(changes.some((c) => c.field === 'specifications.ipRating' && c.changeType === 'added' && c.after === 'IP67')).toBe(true);
+    expect(changes.some((c) => c.field === 'standardCostMinor' && c.before === 15000 && c.after === 18000)).toBe(true);
+    expect(prodAudit.body.availableFilters.entityTypes).toContain('product');
+    expect(prodAudit.body.availableFilters.actions).toContain('po_archived');
+
+    const delAudit = await request(app)
+      .get('/api/v1/audit?entityType=delivery&action=delivery_updated&sortBy=createdAt&sortOrder=asc&limit=5&page=1')
+      .set(auth);
+    expect(delAudit.status).toBe(200);
+    expect(delAudit.body.items.length).toBeGreaterThanOrEqual(3);
+    expect(delAudit.body.items[0].changes.some((c) => c.field.includes('deliveredItems'))).toBe(true);
+
+    // 9. Verify server-side search & sorting on POs, deliveries, documents, jobs
+    const poSearch = await request(app).get('/api/v1/purchase-orders?search=ABC&sortBy=orderNumber&sortOrder=asc').set(auth);
+    expect(poSearch.status).toBe(200);
+    expect(poSearch.body.items.some((p) => p.orderNumber === 'PO-FIX-01')).toBe(true);
+
+    const delSearch = await request(app).get('/api/v1/deliveries?search=PO-FIX-01').set(auth);
+    expect(delSearch.status).toBe(200);
+    expect(delSearch.body.items).toHaveLength(1);
+  });
+
+  test('security, integrity, multi-org, notification read state, and validation guards hold end to end', async () => {
+    const regOrg = (name, email) =>
+      request(app).post('/api/v1/auth/register').send({
+        name: `${name} Admin`,
+        email,
+        password: 'Password123',
+        organizationName: name,
+        defaultCurrency: 'INR',
+      });
+    const orgA = await regOrg('SecOrgA', 'admin-a@sec.test');
+    const orgB = await regOrg('SecOrgB', 'admin-b@sec.test');
+    const authA = { Authorization: `Bearer ${orgA.body.accessToken}` };
+    const authB = { Authorization: `Bearer ${orgB.body.accessToken}` };
+
+    const whA = (await request(app).get('/api/v1/warehouses').set(authA)).body.items[0];
+    const supA1 = (await request(app).post('/api/v1/suppliers').set(authA).send({ name: 'Sup A1' })).body.supplier;
+    const supA2 = (await request(app).post('/api/v1/suppliers').set(authA).send({ name: 'Sup A2' })).body.supplier;
+    const prodA = (await request(app).post('/api/v1/products').set(authA).send({ sku: 'SEC-P1', canonicalName: 'Sec Valve', defaultReorderPoint: 10, defaultSafetyStock: 5 })).body.product;
+    const prodB = (await request(app).post('/api/v1/products').set(authB).send({ sku: 'SEC-B1', canonicalName: 'OrgB Part' })).body.product;
+
+    // 1. Cross-tenant IDs rejected in POST /forecasts/generate
+    const badForecast = await request(app)
+      .post('/api/v1/forecasts/generate')
+      .set(authA)
+      .send({ horizonDays: 14, productIds: [prodB.id] });
+    expect(badForecast.status).toBe(400);
+
+    // 2. PO created for supA1; mismatched supplier rejected on POST /invoices
+    const poA = (await request(app).post('/api/v1/purchase-orders').set(authA).send({
+      orderNumber: 'PO-SEC-01',
+      supplierId: supA1.id,
+      warehouseId: whA.id,
+      promisedDeliveryDate: '2026-12-30',
+      lineItems: [{ productId: prodA.id, description: 'Sec Valve', quantity: 5, unitPriceMinor: 1000 }],
+    })).body.purchaseOrder;
+
+    const badDate = await request(app).post('/api/v1/purchase-orders').set(authA).send({
+      orderNumber: 'PO-BAD-DATE',
+      supplierId: supA1.id,
+      warehouseId: whA.id,
+      promisedDeliveryDate: '2026-02-31',
+      lineItems: [{ productId: prodA.id, description: 'Sec Valve', quantity: 5, unitPriceMinor: 1000 }],
+    });
+    expect(badDate.status).toBe(400);
+
+    const mismatchedInv = await request(app).post('/api/v1/invoices').set(authA).send({
+      supplierId: supA2.id,
+      purchaseOrderId: poA.id,
+      invoiceNumber: 'INV-MISMATCH-1',
+      invoiceDate: '2026-12-20',
+      lineItems: [{ productId: prodA.id, description: 'Sec Valve', quantity: 5, unitPriceMinor: 1000 }],
+    });
+    expect(mismatchedInv.status).toBe(400);
+    expect(mismatchedInv.body.error.code).toBe('SUPPLIER_PO_MISMATCH');
+
+    // 3. Cannot jump PO directly to received with 0 deliveries
+    await request(app).patch(`/api/v1/purchase-orders/${poA.id}/status`).set(authA).send({ status: 'confirmed' });
+    const badReceive = await request(app)
+      .patch(`/api/v1/purchase-orders/${poA.id}/status`)
+      .set(authA)
+      .send({ status: 'received' });
+    expect(badReceive.status).toBe(400);
+    expect(badReceive.body.error.code).toBe('DELIVERY_REQUIRED');
+
+    // 4. Cancelled unposted delivery zeroes receivedQuantity on PO
+    const cancelDel = await request(app).post('/api/v1/deliveries').set(authA).send({
+      purchaseOrderId: poA.id,
+      actualDeliveryDate: '2026-12-20',
+      receiveIntoInventory: false,
+      isCancelled: true,
+      deliveredItems: [{ productId: prodA.id, quantityDelivered: 2 }],
+    });
+    expect(cancelDel.status).toBe(201);
+    const poAfterCancel = (await request(app).get(`/api/v1/purchase-orders/${poA.id}`).set(authA)).body.purchaseOrder;
+    expect(poAfterCancel.status).toBe('cancelled');
+    expect(poAfterCancel.lineItems[0].receivedQuantity).toBe(0);
+
+    // 5. Partial delivery cannot be edited to all zeros or bypassed via PO cancel
+    const poA2 = (await request(app).post('/api/v1/purchase-orders').set(authA).send({
+      orderNumber: 'PO-SEC-02',
+      supplierId: supA1.id,
+      warehouseId: whA.id,
+      promisedDeliveryDate: '2026-12-30',
+      lineItems: [{ productId: prodA.id, description: 'Sec Valve', quantity: 5, unitPriceMinor: 1000 }],
+    })).body.purchaseOrder;
+    await request(app).patch(`/api/v1/purchase-orders/${poA2.id}/status`).set(authA).send({ status: 'confirmed' });
+    const partialRes = await request(app).post('/api/v1/deliveries').set(authA).send({
+      purchaseOrderId: poA2.id,
+      actualDeliveryDate: '2026-12-20',
+      deliveredItems: [{ productId: prodA.id, quantityDelivered: 2 }],
+    });
+    expect(partialRes.status).toBe(201);
+
+    const zeroEdit = await request(app)
+      .patch(`/api/v1/deliveries/${partialRes.body.delivery.id}`)
+      .set(authA)
+      .send({ deliveredItems: [{ productId: prodA.id, quantityDelivered: 0 }] });
+    expect(zeroEdit.status).toBe(400);
+    expect(zeroEdit.body.error.code).toBe('EMPTY_DELIVERY');
+
+    const badPoCancel = await request(app)
+      .patch(`/api/v1/purchase-orders/${poA2.id}/status`)
+      .set(authA)
+      .send({ status: 'cancelled' });
+    expect(badPoCancel.status).toBe(400);
+    expect(badPoCancel.body.error.code).toBe('CANCEL_DELIVERY_REQUIRED');
+
+    // 6. Malformed ObjectId query param returns 400 (not ignored)
+    const badFilter = await request(app).get('/api/v1/purchase-orders?supplierId=not-an-id').set(authA);
+    expect(badFilter.status).toBe(400);
+
+    // 7. Invoice finalization guard
+    const inv = (await request(app).post('/api/v1/invoices').set(authA).send({
+      supplierId: supA1.id,
+      purchaseOrderId: poA2.id,
+      invoiceNumber: 'INV-FIN-1',
+      invoiceDate: '2026-12-20',
+      lineItems: [{ productId: prodA.id, description: 'Sec Valve', quantity: 5, unitPriceMinor: 1000 }],
+    })).body.invoice;
+    expect((await request(app).patch(`/api/v1/invoices/${inv.id}/approve`).set(authA).send({ approvalStatus: 'approved' })).status).toBe(200);
+    const revertInv = await request(app).patch(`/api/v1/invoices/${inv.id}/approve`).set(authA).send({ approvalStatus: 'rejected' });
+    expect(revertInv.status).toBe(400);
+    expect(revertInv.body.error.code).toBe('INVOICE_ALREADY_FINALIZED');
+
+    // 8. Inventory CSV import rejects invalid movement_type & deduplicates renamed files
+    const csv1 = 'sku,warehouse_code,quantity,movement_type,date\nSEC-P1,' + whA.code + ',3,receipt,2026-12-19\nSEC-P1,' + whA.code + ',1,bogus_type,2026-12-19\n';
+    const imp1 = await request(app)
+      .post('/api/v1/inventory/import')
+      .set(authA)
+      .attach('file', Buffer.from(csv1), { filename: 'batch1.csv', contentType: 'text/csv' });
+    expect(imp1.status).toBe(200);
+    expect(imp1.body.imported).toBe(1);
+    expect(imp1.body.skipped).toBe(1);
+    const imp2 = await request(app)
+      .post('/api/v1/inventory/import')
+      .set(authA)
+      .attach('file', Buffer.from('sku,warehouse_code,quantity,movement_type,date\nSEC-P1,' + whA.code + ',3,receipt,2026-12-19\n'), { filename: 'renamed-batch.csv', contentType: 'text/csv' });
+    expect(imp2.status).toBe(200);
+    expect(imp2.body.duplicates).toBe(1);
+    expect(imp2.body.imported).toBe(0);
+
+    // 9. Threshold ordering guard
+    const balances = (await request(app).get('/api/v1/inventory').set(authA)).body.items;
+    const badThresh = await request(app)
+      .patch(`/api/v1/inventory/balances/${balances[0].id}/thresholds`)
+      .set(authA)
+      .send({ reorderPoint: 5, safetyStock: 20 });
+    expect(badThresh.status).toBe(400);
+    expect(badThresh.body.error.code).toBe('INVALID_THRESHOLDS');
+
+    // 10. Existing cross-org user invite requires consent & does not leak name; org switcher works after accept
+    const inviteRes = await request(app)
+      .post('/api/v1/organizations/current/members')
+      .set(authA)
+      .send({ name: 'Placeholder Name', email: 'admin-b@sec.test', role: 'viewer' });
+    expect(inviteRes.status).toBe(201);
+    expect(inviteRes.body.member.status).toBe('invited');
+    expect(inviteRes.body.member.user.name).toBe('Placeholder Name');
+
+    const orgsBefore = await request(app).get('/api/v1/auth/organizations').set(authB);
+    expect(orgsBefore.body.items.some((m) => m.organizationId === orgA.body.organization.id && m.status === 'invited')).toBe(true);
+
+    const acceptRes = await request(app)
+      .post(`/api/v1/auth/invitations/${inviteRes.body.member.id}/accept`)
+      .set(authB);
+    expect(acceptRes.status).toBe(200);
+    const switchRes = await request(app)
+      .post('/api/v1/auth/switch-organization')
+      .set(authB)
+      .send({ organizationId: orgA.body.organization.id });
+    expect(switchRes.status).toBe(200);
+    expect(switchRes.body.organization.id).toBe(orgA.body.organization.id);
+    expect(switchRes.body.role).toBe('viewer');
+
+    // 11. Per-user read state on org-wide (userId: null) notifications
+    const notif = await Notification.create({
+      organizationId: orgA.body.organization.id,
+      userId: null,
+      type: 'low_stock',
+      severity: 'warning',
+      title: 'Shared Alert',
+      message: 'Org-wide check',
+    });
+    await request(app).patch(`/api/v1/notifications/${notif._id}/read`).set(authA);
+    const listA = await request(app).get('/api/v1/notifications').set(authA);
+    const listB = await request(app).get('/api/v1/notifications').set({ Authorization: `Bearer ${switchRes.body.accessToken}` });
+    expect(listA.body.items.find((n) => n.id === String(notif._id)).isRead).toBe(true);
+    expect(listB.body.items.find((n) => n.id === String(notif._id)).isRead).toBe(false);
+
+    // 12. Document finalize prevents signed binary overwrite & enforces supplier-PO match
+    const initDoc = await request(app).post('/api/v1/documents/upload/initiate').set(authA).send({
+      documentType: 'invoice',
+      originalFileName: 'sec-bill.pdf',
+      mimeType: 'application/pdf',
+      fileSize: 20,
+    });
+    const pdfBuf = Buffer.from('%PDF-1.4\n1 0 obj<<>>endobj\n%%EOF');
+    const putUrl = initDoc.body.upload.url;
+    const putRes = await request(app)
+      .put(putUrl)
+      .set('Content-Type', 'application/pdf')
+      .send(pdfBuf);
+    expect(putRes.status).toBe(200);
+    expect((await request(app).post(`/api/v1/documents/${initDoc.body.document.id}/upload/complete`).set(authA)).status).toBe(200);
+    // Re-calling complete is idempotent (not 409)
+    expect((await request(app).post(`/api/v1/documents/${initDoc.body.document.id}/upload/complete`).set(authA)).status).toBe(200);
+    // Atomic approve rejects mismatched PO supplier
+    const badDocApprove = await request(app).post(`/api/v1/documents/${initDoc.body.document.id}/approve`).set(authA).send({
+      supplierId: supA2.id,
+      purchaseOrderId: poA2.id,
+      invoiceNumber: 'DOC-SEC-01',
+      extraction: {
+        supplierId: supA2.id,
+        invoiceNumber: 'DOC-SEC-01',
+        invoiceDate: '2026-12-20',
+        lineItems: [{ description: 'Sec Valve', quantity: 1, unitPriceMinor: 1000 }],
+      },
+    });
+    expect(badDocApprove.status).toBe(400);
+    expect(badDocApprove.body.error.code).toBe('SUPPLIER_PO_MISMATCH');
+
+    const okDocApprove = await request(app).post(`/api/v1/documents/${initDoc.body.document.id}/approve`).set(authA).send({
+      supplierId: supA1.id,
+      purchaseOrderId: poA2.id,
+      invoiceNumber: 'DOC-SEC-01',
+      extraction: {
+        supplierId: supA1.id,
+        invoiceNumber: 'DOC-SEC-01',
+        invoiceDate: '2026-12-20',
+        lineItems: [{ description: 'Sec Valve', quantity: 1, unitPriceMinor: 1000 }],
+      },
+    });
+    expect(okDocApprove.status).toBe(200);
+    // Overwrite attempt after approval is blocked
+    const overwrite = await request(app)
+      .put(putUrl)
+      .set('Content-Type', 'application/pdf')
+      .send(pdfBuf);
+    expect(overwrite.status).toBe(409);
+    expect(overwrite.body.error.code).toBe('DOCUMENT_FINALIZED');
+
+    // 13. Archived product cannot receive supplier offer
+    await request(app).delete(`/api/v1/products/${prodA.id}`).set(authA);
+    const archivedOffer = await request(app)
+      .post(`/api/v1/products/${prodA.id}/supplier-products`)
+      .set(authA)
+      .send({ supplierId: supA1.id, supplierProductName: 'Archived Valve Offer', lastKnownPriceMinor: 500, currency: 'INR' });
+    expect(archivedOffer.status).toBe(400);
+    expect(archivedOffer.body.error.code).toBe('PRODUCT_ARCHIVED');
+
+    // 14. Helmet CSP header is enabled on API responses
+    expect(okDocApprove.headers['content-security-policy']).toBeTruthy();
   });
 });

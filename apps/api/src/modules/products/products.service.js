@@ -1,7 +1,13 @@
 import {
+  Delivery,
   InventoryBalance,
+  InventoryMovement,
+  Invoice,
+  ProcurementRecommendation,
   Product,
   ProductMatchCandidate,
+  PurchaseOrder,
+  SalesHistory,
   Supplier,
   SupplierProduct,
 } from '../../database/models/index.js';
@@ -58,8 +64,10 @@ export async function findAndStoreMatchCandidates({
       const modelConflict =
         normModel && p.modelNumber && p.modelNumber.toLowerCase() !== normModel;
       const brandMatch = normBrand && p.brand && p.brand.toLowerCase() === normBrand;
-      const unitMatch = baseUnit && p.baseUnit === baseUnit;
-      const unitConflict = baseUnit && p.baseUnit !== baseUnit;
+      const normUnit = baseUnit ? baseUnit.trim().toLowerCase() : '';
+      const prodUnit = p.baseUnit ? p.baseUnit.trim().toLowerCase() : '';
+      const unitMatch = normUnit && prodUnit === normUnit;
+      const unitConflict = normUnit && prodUnit !== normUnit;
 
       let attributeMatchStatus = 'unknown';
       if (modelConflict || unitConflict) {
@@ -112,17 +120,30 @@ export async function findAndStoreMatchCandidates({
 
   const created = [];
   for (const entry of scored) {
-    const candidate = await ProductMatchCandidate.create({
-      organizationId,
-      sourceDescription: description,
-      candidateProductId: entry.product._id,
-      semanticSimilarity: null,
-      tokenSimilarity: entry.tokenSimilarity,
-      attributeMatchStatus: entry.attributeMatchStatus,
-      attributeEvidence: entry.attributeEvidence,
-      matchClassification: entry.matchClassification,
-      decisionStatus: 'pending',
-    });
+    const candidate = await ProductMatchCandidate.findOneAndUpdate(
+      {
+        organizationId,
+        sourceDescription: description,
+        candidateProductId: entry.product._id,
+        decisionStatus: 'pending',
+      },
+      {
+        $set: {
+          semanticSimilarity: null,
+          tokenSimilarity: entry.tokenSimilarity,
+          attributeMatchStatus: entry.attributeMatchStatus,
+          attributeEvidence: entry.attributeEvidence,
+          matchClassification: entry.matchClassification,
+        },
+        $setOnInsert: {
+          organizationId,
+          sourceDescription: description,
+          candidateProductId: entry.product._id,
+          decisionStatus: 'pending',
+        },
+      },
+      { upsert: true, new: true },
+    ).lean();
     created.push({
       id: String(candidate._id),
       sourceDescription: candidate.sourceDescription,
@@ -183,6 +204,23 @@ export async function mergeCanonicalProducts({
         await offer.save({ session });
         offersMoved += 1;
       } else {
+        // Preserve preferred flag and lower unit price (when currencies match)
+        let targetChanged = false;
+        if (offer.isPreferred && !existingTargetOffer.isPreferred) {
+          existingTargetOffer.isPreferred = true;
+          targetChanged = true;
+        }
+        if (
+          offer.currency === existingTargetOffer.currency &&
+          offer.normalizedUnitPriceMinor < existingTargetOffer.normalizedUnitPriceMinor
+        ) {
+          existingTargetOffer.normalizedUnitPriceMinor = offer.normalizedUnitPriceMinor;
+          existingTargetOffer.lastKnownPriceMinor = offer.lastKnownPriceMinor;
+          existingTargetOffer.quotedUnit = offer.quotedUnit;
+          existingTargetOffer.packQuantity = offer.packQuantity;
+          targetChanged = true;
+        }
+        if (targetChanged) await existingTargetOffer.save({ session });
         await SupplierProduct.deleteOne({ _id: offer._id }).session(session);
       }
     }
@@ -201,8 +239,8 @@ export async function mergeCanonicalProducts({
       }).session(session);
 
       if (targetBalance) {
-        targetBalance.onHandQuantity += balance.onHandQuantity;
-        targetBalance.reservedQuantity += balance.reservedQuantity;
+        targetBalance.onHandQuantity = Number((targetBalance.onHandQuantity + balance.onHandQuantity).toFixed(4));
+        targetBalance.reservedQuantity = Number((targetBalance.reservedQuantity + balance.reservedQuantity).toFixed(4));
         await targetBalance.save({ session });
         await InventoryBalance.deleteOne({ _id: balance._id }).session(session);
       } else {
@@ -210,6 +248,58 @@ export async function mergeCanonicalProducts({
         await balance.save({ session });
       }
       balancesMerged += 1;
+    }
+
+    // Repoint historical operational references so merged SKUs stay consolidated
+    await Promise.all([
+      PurchaseOrder.updateMany(
+        { organizationId, 'lineItems.productId': source._id },
+        { $set: { 'lineItems.$[elem].productId': target._id } },
+        { arrayFilters: [{ 'elem.productId': source._id }], session },
+      ),
+      Invoice.updateMany(
+        { organizationId, 'lineItems.productId': source._id },
+        { $set: { 'lineItems.$[elem].productId': target._id } },
+        { arrayFilters: [{ 'elem.productId': source._id }], session },
+      ),
+      Delivery.updateMany(
+        { organizationId, 'deliveredItems.productId': source._id },
+        { $set: { 'deliveredItems.$[elem].productId': target._id } },
+        { arrayFilters: [{ 'elem.productId': source._id }], session },
+      ),
+      InventoryMovement.updateMany(
+        { organizationId, productId: source._id },
+        { $set: { productId: target._id } },
+        { session },
+      ),
+      ProcurementRecommendation.updateMany(
+        { organizationId, productId: source._id },
+        { $set: { productId: target._id } },
+        { session },
+      ),
+    ]);
+
+    // Merge SalesHistory safely respecting the unique (org, warehouse, product, date, sourceReference) index
+    const sourceSales = await SalesHistory.find({
+      organizationId,
+      productId: source._id,
+    }).session(session);
+    for (const sale of sourceSales) {
+      const targetSale = await SalesHistory.findOne({
+        organizationId,
+        warehouseId: sale.warehouseId,
+        productId: target._id,
+        date: sale.date,
+        sourceReference: sale.sourceReference,
+      }).session(session);
+      if (targetSale) {
+        targetSale.quantitySold += sale.quantitySold;
+        await targetSale.save({ session });
+        await SalesHistory.deleteOne({ _id: sale._id }).session(session);
+      } else {
+        sale.productId = target._id;
+        await sale.save({ session });
+      }
     }
 
     source.status = 'archived';

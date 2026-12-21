@@ -53,11 +53,15 @@ export function InvoiceDetailModal({
 
           <DataTable
             caption="Invoice line items"
+            compact
+            defaultPageSize={10}
+            searchPlaceholder="Search invoice items..."
             rowKey={(r, idx) => r._id || `${r.description}-${idx}`}
             columns={[
               {
                 key: 'description',
                 label: 'Item',
+                sortValue: (r) => `${r.productId?.sku || ''} ${r.description || ''}`,
                 render: (r) => (
                   <div>
                     {r.productId?.sku && (
@@ -114,16 +118,16 @@ export function InvoiceDetailModal({
               <Button
                 variant="danger"
                 onClick={async () => {
-                  await onApprove?.(invoice.id, 'rejected');
-                  onClose();
+                  const ok = await onApprove?.(invoice.id, 'rejected');
+                  if (ok !== false) onClose();
                 }}
               >
                 Reject Invoice
               </Button>
               <Button
                 onClick={async () => {
-                  await onApprove?.(invoice.id, 'approved');
-                  onClose();
+                  const ok = await onApprove?.(invoice.id, 'approved');
+                  if (ok !== false) onClose();
                 }}
               >
                 Approve Invoice

@@ -16,11 +16,9 @@ export function normalizeSku(sku) {
  * @returns {string}
  */
 export function normalizeDocumentIdentifier(identifier) {
-  return String(identifier ?? '')
-    .trim()
-    .toUpperCase()
-    .replace(/[\s/\\]+/g, '-')
-    .replace(/[^A-Z0-9-]/g, '');
+  const trimmed = String(identifier ?? '').trim().toUpperCase();
+  const normalized = trimmed.replace(/[\s/\\]+/g, '-').replace(/[^A-Z0-9-]/g, '');
+  return normalized || trimmed;
 }
 
 /**

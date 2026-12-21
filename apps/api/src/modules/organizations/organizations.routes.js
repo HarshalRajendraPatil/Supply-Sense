@@ -11,7 +11,7 @@ import {
 import { normalizeEmail } from '@supplysense/utils';
 import { env } from '../../config/env.js';
 import { withTransaction } from '../../database/connection.js';
-import { Organization, OrganizationMember, User } from '../../database/models/index.js';
+import { Organization, OrganizationMember, PasswordResetToken, User } from '../../database/models/index.js';
 import { authenticate } from '../../middleware/auth.js';
 import { requirePermission } from '../../middleware/rbac.js';
 import { validate } from '../../middleware/validate.js';
@@ -19,7 +19,7 @@ import { recordAuditLog } from '../../services/audit.service.js';
 import { queueTransactionalEmail } from '../../services/notification.service.js';
 import { badRequest, conflict, notFound } from '../../utils/AppError.js';
 import { asyncHandler } from '../../utils/asyncHandler.js';
-import { generateOpaqueToken } from '../../utils/tokens.js';
+import { generateOpaqueToken, sha256Hex } from '../../utils/tokens.js';
 
 const router = express.Router();
 
@@ -57,13 +57,16 @@ router.patch(
     if (req.body.defaultCurrency !== undefined) org.defaultCurrency = req.body.defaultCurrency;
     if (req.body.timezone !== undefined) org.timezone = req.body.timezone;
     if (req.body.settings) {
+      const currentSettings = org.settings?.toObject?.() || {};
       org.settings = {
-        ...org.settings.toObject?.(),
-        ...org.settings,
+        ...currentSettings,
         ...req.body.settings,
         riskThresholds: req.body.settings.riskThresholds
-          ? req.body.settings.riskThresholds
-          : org.settings.riskThresholds,
+          ? {
+              ...(currentSettings.riskThresholds || {}),
+              ...req.body.settings.riskThresholds,
+            }
+          : currentSettings.riskThresholds,
       };
     }
 
@@ -127,7 +130,13 @@ router.post(
 
     const result = await withTransaction(async (session) => {
       let user = await User.findOne({ email }).session(session);
+      const isExistingUser = Boolean(user);
       let tempPasswordIssued = null;
+      let setupToken = null;
+
+      if (user && user.status !== 'active') {
+        throw badRequest('Account is suspended and cannot be invited to an organization', 'USER_SUSPENDED');
+      }
 
       if (!user) {
         const plainPassword =
@@ -146,6 +155,20 @@ router.post(
           { session },
         );
         user = createdUser;
+
+        if (!req.body.temporaryPassword) {
+          setupToken = generateOpaqueToken(32);
+          await PasswordResetToken.create(
+            [
+              {
+                userId: user._id,
+                tokenHash: sha256Hex(setupToken),
+                expiresAt: new Date(Date.now() + 24 * 60 * 60 * 1000),
+              },
+            ],
+            { session },
+          );
+        }
       }
 
       const existingMembership = await OrganizationMember.findOne({
@@ -154,16 +177,17 @@ router.post(
       }).session(session);
 
       if (existingMembership) {
-        throw conflict('User is already a member of this organization', 'MEMBER_EXISTS');
+        throw conflict('User is already a member or has a pending invitation', 'MEMBER_EXISTS');
       }
 
+      // Existing users from other organizations must explicitly accept the invite (consent)
       const [membership] = await OrganizationMember.create(
         [
           {
             organizationId: req.tenant.organizationId,
             userId: user._id,
             role: req.body.role,
-            status: 'active',
+            status: isExistingUser ? 'invited' : 'active',
             invitedByUserId: req.user.id,
           },
         ],
@@ -176,29 +200,33 @@ router.post(
           userId: req.user.id,
           entityType: 'organization_member',
           entityId: String(membership._id),
-          action: 'member_added',
-          afterState: { email, role: membership.role },
+          action: isExistingUser ? 'member_invited' : 'member_added',
+          afterState: { email, role: membership.role, status: membership.status },
           correlationId: req.correlationId,
         },
         session,
       );
 
-      return { user, membership, tempPasswordIssued };
+      return { user, membership, isExistingUser, tempPasswordIssued, setupToken };
     });
 
     const org = await Organization.findById(req.tenant.organizationId).select('name').lean();
     const loginBase = String(env.frontendOrigins[0] || 'http://localhost:5173').replace(/\/$/, '');
+    const setupUrl = result.setupToken
+      ? `${loginBase}/reset-password?token=${encodeURIComponent(result.setupToken)}`
+      : null;
+    // Never persist plaintext temporary passwords inside OutboxEvent or BullMQ payloads
     await queueTransactionalEmail({
       organizationId: req.tenant.organizationId,
       emailTemplate: 'org_invite',
       to: result.user.email,
       templateData: {
-        recipientName: result.user.name,
+        recipientName: result.isExistingUser ? 'there' : result.user.name,
         organizationName: org?.name || 'SupplySense',
         inviterName: req.user.name,
         role: result.membership.role,
         loginUrl: `${loginBase}/login`,
-        temporaryPassword: result.tempPasswordIssued,
+        ...(setupUrl ? { setupUrl } : {}),
       },
       correlationId: req.correlationId,
       requestedByUserId: req.user.id,
@@ -211,14 +239,17 @@ router.post(
         status: result.membership.status,
         user: {
           id: String(result.user._id),
-          name: result.user.name,
+          name: result.isExistingUser ? req.body.name : result.user.name,
           email: result.user.email,
         },
       },
-      ...(result.tempPasswordIssued && !env.isProduction
+      ...(result.isExistingUser
+        ? { note: 'Invitation sent. The existing user must sign in and accept before gaining access.' }
+        : {}),
+      ...(setupUrl && !env.isProduction
         ? {
-            temporaryPassword: result.tempPasswordIssued,
-            note: 'Returned only in non-production for easy testing; the invite email has also been queued.',
+            setupUrl,
+            note: 'Returned only in non-production for easy testing; the password setup email has been queued without storing any plaintext password.',
           }
         : {}),
     });

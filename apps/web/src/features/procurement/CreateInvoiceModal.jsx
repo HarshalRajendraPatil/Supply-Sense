@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { CURRENCIES } from '@supplysense/contracts';
 import { procurementApi } from '../../api/endpoints.js';
 import { useAuth } from '../../context/AuthContext.jsx';
@@ -31,7 +31,30 @@ export function CreateInvoiceModal({ open, onClose, suppliers, products, purchas
   const [form, setForm] = useState(() => initialForm(defaultCurrency));
   const [lineItems, setLineItems] = useState(() => [createEmptyLineItem(18)]);
 
-  const set = (key) => (e) => setForm((prev) => ({ ...prev, [key]: e.target.value }));
+  useEffect(() => {
+    if (!open) {
+      setForm(initialForm(defaultCurrency));
+      setLineItems([createEmptyLineItem(18)]);
+    }
+  }, [open, defaultCurrency]);
+
+  const eligiblePos = useMemo(() => {
+    if (!form.supplierId) return purchaseOrders;
+    return purchaseOrders.filter((po) => (po.supplier?.id || po.supplierId) === form.supplierId);
+  }, [purchaseOrders, form.supplierId]);
+
+  const set = (key) => (e) => {
+    const val = e.target.value;
+    setForm((prev) => {
+      if (key === 'supplierId') {
+        const stillMatches = purchaseOrders.some(
+          (po) => po.id === prev.purchaseOrderId && (po.supplier?.id || po.supplierId) === val,
+        );
+        return { ...prev, supplierId: val, purchaseOrderId: stillMatches ? prev.purchaseOrderId : '' };
+      }
+      return { ...prev, [key]: val };
+    });
+  };
 
   async function handleSubmit(e) {
     e.preventDefault();
@@ -99,7 +122,7 @@ export function CreateInvoiceModal({ open, onClose, suppliers, products, purchas
           <Field label="Linked Purchase Order (optional)" htmlFor="ci-po">
             <Select id="ci-po" value={form.purchaseOrderId} onChange={set('purchaseOrderId')}>
               <option value="">None</option>
-              {purchaseOrders.map((po) => (
+              {eligiblePos.map((po) => (
                 <option key={po.id} value={po.id}>{po.orderNumber} — {po.supplier?.name}</option>
               ))}
             </Select>

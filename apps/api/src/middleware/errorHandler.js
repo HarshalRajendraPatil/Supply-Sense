@@ -1,4 +1,5 @@
 import { ZodError } from 'zod';
+import { StorageError } from '@supplysense/storage';
 import { logger } from '../config/logger.js';
 import { AppError } from '../utils/AppError.js';
 
@@ -19,6 +20,19 @@ export function errorHandler(err, req, res, _next) {
         code: err.code,
         message: err.message,
         ...(err.details ? { details: err.details } : {}),
+        correlationId,
+      },
+    });
+  }
+
+  if (err instanceof StorageError) {
+    if (err.statusCode >= 500) {
+      logger.error({ err, correlationId, code: err.code }, 'Object storage error');
+    }
+    return res.status(err.statusCode || 500).json({
+      error: {
+        code: err.code || 'STORAGE_ERROR',
+        message: err.message,
         correlationId,
       },
     });

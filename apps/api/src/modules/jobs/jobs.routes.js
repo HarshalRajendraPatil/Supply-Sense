@@ -5,16 +5,18 @@ import {
   PERMISSIONS,
 } from '@supplysense/contracts';
 import { serializePublicJobEvent } from '@supplysense/queue';
+import { escapeRegExp } from '@supplysense/utils';
 import { withTransaction } from '../../database/connection.js';
-import { ProcessingJob } from '../../database/models/index.js';
+import { OutboxEvent, ProcessingJob, SimulationRun } from '../../database/models/index.js';
 import { authenticate } from '../../middleware/auth.js';
 import { requirePermission } from '../../middleware/rbac.js';
 import { validate } from '../../middleware/validate.js';
+import { recordAuditLog } from '../../services/audit.service.js';
 import { emitJobEvent, subscribeToOrgJobs } from '../../services/jobStream.service.js';
 import { enqueueRetryOutbox, isQueueConfigured } from '../../services/queue.service.js';
 import { badRequest, notFound } from '../../utils/AppError.js';
 import { asyncHandler } from '../../utils/asyncHandler.js';
-import { buildPaginatedResponse } from '../../utils/pagination.js';
+import { buildPaginatedResponse, resolveSort } from '../../utils/pagination.js';
 
 const router = express.Router();
 router.use(authenticate);
@@ -40,25 +42,29 @@ router.get(
       timestamp: new Date().toISOString(),
     });
 
-    const unsubscribe = await subscribeToOrgJobs(req.tenant.organizationId, (jobPayload) => {
-      writeEvent('job', jobPayload);
-    });
-
+    let closed = false;
+    let unsubscribe = null;
     const heartbeat = setInterval(() => {
       if (!res.writableEnded) res.write(': heartbeat\n\n');
     }, 25_000);
     heartbeat.unref?.();
 
-    let closed = false;
     const cleanup = () => {
       if (closed) return;
       closed = true;
       clearInterval(heartbeat);
-      unsubscribe().catch(() => {});
+      if (unsubscribe) unsubscribe().catch(() => {});
     };
 
     req.on('close', cleanup);
     res.on('close', cleanup);
+
+    unsubscribe = await subscribeToOrgJobs(req.tenant.organizationId, (jobPayload) => {
+      writeEvent('job', jobPayload);
+    });
+    if (closed && unsubscribe) {
+      unsubscribe().catch(() => {});
+    }
   }),
 );
 
@@ -67,14 +73,31 @@ router.get(
   requirePermission(PERMISSIONS.JOBS_READ),
   validate(listJobsQuerySchema, 'query'),
   asyncHandler(async (req, res) => {
-    const { page, limit, status, jobType } = req.query;
+    const { page, limit, status, jobType, search, sortBy, sortOrder } = req.query;
     const filter = { organizationId: req.tenant.organizationId };
     if (status) filter.status = status;
     if (jobType) filter.jobType = jobType;
+    if (search) {
+      const rx = new RegExp(escapeRegExp(search), 'i');
+      filter.$or = [
+        { jobType: rx },
+        { stage: rx },
+        { status: rx },
+        { safeMessage: rx },
+        { errorCode: rx },
+      ];
+    }
+
+    const sort = resolveSort(
+      sortBy,
+      sortOrder,
+      ['jobType', 'stage', 'progress', 'status', 'attemptCount', 'createdAt'],
+      { createdAt: -1 },
+    );
 
     const [items, total] = await Promise.all([
       ProcessingJob.find(filter)
-        .sort({ createdAt: -1 })
+        .sort(sort)
         .skip((page - 1) * limit)
         .limit(limit)
         .lean(),
@@ -139,6 +162,20 @@ router.post(
         session,
       });
 
+      await recordAuditLog(
+        {
+          organizationId: req.tenant.organizationId,
+          userId: req.user.id,
+          entityType: 'processing_job',
+          entityId: String(job._id),
+          action: 'job_retried',
+          beforeState: { status: 'failed', attemptCount: job.attemptCount - 1 },
+          afterState: { status: job.status, attemptCount: job.attemptCount, jobType: job.jobType },
+          correlationId: req.correlationId,
+        },
+        session,
+      );
+
       return job;
     });
 
@@ -158,18 +195,64 @@ router.post(
         organizationId: req.tenant.organizationId,
       }).session(session);
       if (!job) throw notFound('Job not found');
-      if (!['queued', 'awaiting_review'].includes(job.status)) {
+      if (!['queued', 'running', 'awaiting_review'].includes(job.status)) {
         throw badRequest(
-          `Only queued or awaiting-review jobs can be cancelled (current status: ${job.status})`,
+          `Only queued, running, or awaiting-review jobs can be cancelled (current status: ${job.status})`,
           'JOB_NOT_CANCELLABLE',
         );
       }
 
+      const prevStatus = job.status;
       job.status = 'cancelled';
       job.stage = 'cancelled_by_user';
       job.completedAt = new Date();
       job.safeMessage = 'Cancelled manually before completion.';
       await job.save({ session });
+
+      // Stop pending outbox events from dispatching after user cancellation
+      await OutboxEvent.updateMany(
+        {
+          organizationId: req.tenant.organizationId,
+          status: 'pending',
+          'payload.processingJobId': String(job._id),
+        },
+        {
+          $set: {
+            status: 'dead_letter',
+            lastError: 'Cancelled manually by user',
+            lockedAt: null,
+            lockedBy: null,
+          },
+        },
+        { session },
+      );
+
+      // Keep linked SimulationRun status in sync if cancelled before completion
+      if (job.entityType === 'simulation_run' && job.entityId) {
+        await SimulationRun.updateOne(
+          {
+            _id: job.entityId,
+            organizationId: req.tenant.organizationId,
+            status: { $in: ['queued', 'running'] },
+          },
+          { $set: { status: 'cancelled' } },
+          { session },
+        );
+      }
+
+      await recordAuditLog(
+        {
+          organizationId: req.tenant.organizationId,
+          userId: req.user.id,
+          entityType: 'processing_job',
+          entityId: String(job._id),
+          action: 'job_cancelled',
+          beforeState: { status: prevStatus, jobType: job.jobType },
+          afterState: { status: 'cancelled', stage: job.stage, jobType: job.jobType },
+          correlationId: req.correlationId,
+        },
+        session,
+      );
 
       return job;
     });

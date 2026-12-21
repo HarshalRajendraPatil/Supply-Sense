@@ -99,7 +99,7 @@ export async function enqueueRetryOutbox({
     throw new Error(`Job ${job._id} does not have a valid bullmqQueue to retry`);
   }
 
-  const retryKey = `${job.idempotencyKey}-retry-${job.attemptCount}`;
+  const retryKey = `${job.idempotencyKey}-retry-${job.attemptCount}-${Date.now().toString(36)}`;
   const originalEvent = await OutboxEvent.findOne({
     organizationId: job.organizationId,
     eventType: { $ne: OUTBOX_EVENT_TYPES.JOB_RETRY_REQUESTED },

@@ -19,6 +19,7 @@
     "start": "node src/server.js",
     "seed": "node scripts/seed.js",
     "db:indexes": "node scripts/sync-indexes.js",
+    "db:dedupe-deliveries": "node scripts/dedupe-deliveries.js",
     "test": "node --experimental-vm-modules ../../node_modules/jest/bin/jest.js --runInBand",
     "lint": "node --check src/server.js && node --check src/app.js"
   },
@@ -26,6 +27,7 @@
     "@supplysense/contracts": "*",
     "@supplysense/email": "*",
     "@supplysense/queue": "*",
+    "@supplysense/storage": "*",
     "@supplysense/utils": "*",
     "bcryptjs": "^2.4.3",
     "cookie-parser": "^1.4.7",

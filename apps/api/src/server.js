@@ -4,6 +4,7 @@ import { logger } from './config/logger.js';
 import { connectDatabase, disconnectDatabase } from './database/connection.js';
 import { closeCacheConnections, getApiRedisClient } from './services/cache.service.js';
 import { closeJobStreamConnections } from './services/jobStream.service.js';
+import { closeStorageAdapters } from './services/storage/storageAdapter.js';
 
 async function bootstrap() {
   try {
@@ -27,6 +28,7 @@ async function bootstrap() {
       server.close(async () => {
         await closeJobStreamConnections();
         await closeCacheConnections();
+        await closeStorageAdapters();
         await disconnectDatabase();
         process.exit(0);
       });

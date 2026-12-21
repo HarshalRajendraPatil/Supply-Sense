@@ -10,7 +10,11 @@ export function resolveEmailDriver(config = {}) {
   if (config.EMAIL_DRIVER === 'smtp' || config.EMAIL_DRIVER === 'console') {
     return config.EMAIL_DRIVER;
   }
-  return config.SMTP_HOST ? 'smtp' : 'console';
+  if (config.SMTP_HOST) return 'smtp';
+  if (config.NODE_ENV === 'production') {
+    throw new Error('SMTP_HOST must be configured in production (or set EMAIL_DRIVER=console explicitly)');
+  }
+  return 'console';
 }
 
 /**

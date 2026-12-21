@@ -16,13 +16,14 @@ import {
 import {
   AlertTriangle,
   ArrowRight,
+  Banknote,
   Boxes,
   ClipboardCheck,
-  IndianRupee,
   Package,
   Truck,
   Activity,
 } from 'lucide-react';
+import { fromMinorUnits, toMinorUnits } from '@supplysense/utils';
 import { dashboardApi } from '../../api/endpoints.js';
 import { useAuth } from '../../context/AuthContext.jsx';
 import { useDocumentTitle } from '../../hooks/useDocumentTitle.js';
@@ -81,6 +82,9 @@ export function OverviewPage() {
   }
 
   const currency = data?.currency || organization?.defaultCurrency || 'INR';
+  const spendCurrency = data?.spendCurrency || currency;
+  const invByCurrency = data?.inventoryValueByCurrency || {};
+  const extraInvCurrencies = Object.entries(invByCurrency).filter(([cur, val]) => cur !== currency && val > 0);
   const summary = data?.summary || {};
   const charts = data?.charts || {};
   const alerts = data?.alerts || {};
@@ -111,8 +115,13 @@ export function OverviewPage() {
         <StatCard
           label="Inventory Value"
           value={formatCurrency(summary.totalInventoryValueMinor ?? 0, currency)}
-          icon={IndianRupee}
+          icon={Banknote}
           tone="success"
+          hint={
+            extraInvCurrencies.length > 0
+              ? `Also: ${extraInvCurrencies.map(([c, v]) => formatCurrency(v, c)).join(' · ')}`
+              : undefined
+          }
         />
         <StatCard
           label="Low / Critical Stock"
@@ -240,7 +249,7 @@ export function OverviewPage() {
               Historical Purchasing Expenditure
             </h2>
             <p className="text-xs m-0 mt-0.5" style={{ color: 'var(--text-muted)' }}>
-              Monthly non-cancelled PO spend ({currency})
+              Monthly non-cancelled PO spend ({spendCurrency})
             </p>
           </div>
           <div className="h-64 w-full">
@@ -249,7 +258,7 @@ export function OverviewPage() {
                 <LineChart
                   data={charts.purchasingExpenditure.map((m) => ({
                     ...m,
-                    amountMajor: Number((m.totalMinor / 100).toFixed(2)),
+                    amountMajor: Number(fromMinorUnits(m.totalMinor, m.currency || spendCurrency)),
                   }))}
                 >
                   <CartesianGrid strokeDasharray="3 3" stroke="var(--chart-grid)" />
@@ -257,7 +266,7 @@ export function OverviewPage() {
                   <YAxis tick={{ fontSize: 11, fill: 'var(--text-muted)' }} />
                   <Tooltip
                     contentStyle={tooltipStyle}
-                    formatter={(val) => [formatCurrency(Math.round(val * 100), currency), 'PO Spend']}
+                    formatter={(val) => [formatCurrency(toMinorUnits(val, spendCurrency), spendCurrency), 'PO Spend']}
                   />
                   <Line
                     type="monotone"
@@ -289,9 +298,9 @@ export function OverviewPage() {
             </Link>
           </div>
           <div className="space-y-2.5">
-            {(alerts.lowStock || []).map((item) => (
+            {(alerts.lowStock || []).map((item, idx) => (
               <Link
-                key={`${item.sku}-${item.warehouse}`}
+                key={`${item.sku}-${item.warehouse}-${idx}`}
                 to={`/inventory?sku=${encodeURIComponent(item.sku || '')}`}
                 className="flex items-center justify-between gap-3 rounded-lg border px-3 py-2.5 no-underline hover:opacity-90 transition-opacity"
                 style={{ borderColor: 'var(--border-subtle)', background: 'var(--bg-subtle)' }}
@@ -344,9 +353,9 @@ export function OverviewPage() {
                 </Link>
               </div>
             ))}
-            {(!alerts.lowStock?.length && !alerts.highRiskSuppliers?.length) && (
+            {(!alerts.lowStock?.length && !alerts.highRiskSuppliers?.length && !(alerts.failedJobsCount > 0)) && (
               <p className="text-sm py-4 text-center m-0" style={{ color: 'var(--text-muted)' }}>
-                No urgent stock or supplier alerts.
+                No urgent stock, job, or supplier alerts.
               </p>
             )}
           </div>

@@ -42,7 +42,7 @@ export async function runJobLifecycle({
       return { skipped: true, reason: jobDoc.status };
     }
     jobDoc.status = 'running';
-    jobDoc.attemptCount = attemptNumber;
+    jobDoc.attemptCount = Math.max(Number(jobDoc.attemptCount || 0), attemptNumber);
     jobDoc.bullmqJobId = bullmqJob?.id ? String(bullmqJob.id) : jobDoc.bullmqJobId;
     jobDoc.startedAt = jobDoc.startedAt || new Date();
     jobDoc.errorCode = null;

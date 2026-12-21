@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { CURRENCIES } from '@supplysense/contracts';
 import { procurementApi } from '../../api/endpoints.js';
 import { useAuth } from '../../context/AuthContext.jsx';
@@ -28,6 +28,13 @@ export function CreatePoModal({ open, onClose, suppliers, warehouses, products, 
   const [submitting, setSubmitting] = useState(false);
   const [form, setForm] = useState(() => initialForm(defaultCurrency));
   const [lineItems, setLineItems] = useState(() => [createEmptyLineItem(18)]);
+
+  useEffect(() => {
+    if (!open) {
+      setForm(initialForm(defaultCurrency));
+      setLineItems([createEmptyLineItem(18)]);
+    }
+  }, [open, defaultCurrency]);
 
   async function handleSubmit(e) {
     e.preventDefault();
@@ -120,8 +127,8 @@ export function CreatePoModal({ open, onClose, suppliers, warehouses, products, 
           idPrefix="po-line"
           requireProduct
           showDescription
-          quantityMin="1"
-          quantityStep="1"
+          quantityMin="0.01"
+          quantityStep="any"
         />
 
         <Field label="Notes (optional)" htmlFor="po-notes">

@@ -8,7 +8,7 @@ coverage/
 apps/api/.env
 apps/web/.env
 apps/api/storage/
-storage/
+/storage/
 e2e/artifacts/
 *.log
 .DS_Store

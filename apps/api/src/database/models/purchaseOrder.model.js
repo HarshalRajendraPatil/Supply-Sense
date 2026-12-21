@@ -43,6 +43,9 @@ const purchaseOrderSchema = new mongoose.Schema(
       default: null,
     },
     createdByUserId: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },
+    isArchived: { type: Boolean, default: false },
+    archivedAt: { type: Date, default: null },
+    archivedByUserId: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },
   },
   { timestamps: true, collection: 'purchaseOrders' },
 );
@@ -53,5 +56,6 @@ purchaseOrderSchema.index(
 );
 purchaseOrderSchema.index({ organizationId: 1, supplierId: 1, orderDate: -1 });
 purchaseOrderSchema.index({ organizationId: 1, status: 1, promisedDeliveryDate: 1 });
+purchaseOrderSchema.index({ organizationId: 1, isArchived: 1, orderDate: -1 });
 
 export const PurchaseOrder = mongoose.model('PurchaseOrder', purchaseOrderSchema);

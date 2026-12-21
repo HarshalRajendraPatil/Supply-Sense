@@ -65,9 +65,12 @@ export async function subscribeToOrgJobs(organizationId, listener) {
     const sub = getSubscriberClient();
     if (sub) {
       const channel = buildJobEventsChannel(orgKey);
-      await sub.subscribe(channel).catch((err) => {
+      try {
+        await sub.subscribe(channel);
+      } catch (err) {
         logger.warn({ channel, message: err?.message }, 'Failed to subscribe to job events channel');
-      });
+        if (set.size <= 1) listenersByOrg.delete(orgKey);
+      }
     }
   }
 

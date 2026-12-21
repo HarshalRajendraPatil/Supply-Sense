@@ -36,8 +36,8 @@ export function createV1Router() {
     const dbReady = mongoose.connection.readyState === 1;
     const pendingSubsystems = [
       ...(env.queueConfigured ? [] : ['bullmq_redis']),
+      ...(env.STORAGE_DRIVER === 's3' ? [] : ['s3_minio_storage']),
       'python_ai_services',
-      's3_minio_storage',
     ];
     return res.status(dbReady ? 200 : 503).json({
       status: dbReady ? 'ok' : 'degraded',
@@ -46,6 +46,8 @@ export function createV1Router() {
       database: dbReady ? 'connected' : 'disconnected',
       queue: env.queueConfigured ? 'configured' : 'not_configured',
       cache: env.queueConfigured && env.DASHBOARD_CACHE_TTL_SECONDS > 0 ? 'configured' : 'disabled',
+      storage: env.STORAGE_DRIVER,
+      storageConfigured: env.storageConfigured,
       email: resolveEmailDriver(env),
       pendingSubsystems,
       timestamp: new Date().toISOString(),

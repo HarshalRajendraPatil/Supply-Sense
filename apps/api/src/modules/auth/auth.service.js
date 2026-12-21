@@ -197,15 +197,22 @@ export async function rotateRefreshToken({ rawRefreshToken, meta = {} }) {
   }
 
   const tokenHash = sha256Hex(rawRefreshToken);
-  const stored = await RefreshToken.findOne({ tokenHash });
-  if (!stored) {
+  const existing = await RefreshToken.findOne({ tokenHash }).lean();
+  if (!existing) {
     throw unauthorized('Invalid refresh token', 'INVALID_REFRESH_TOKEN');
   }
 
+  // Atomic rotation prevents concurrent refresh TOCTOU races
+  const stored = await RefreshToken.findOneAndUpdate(
+    { tokenHash, revokedAt: null },
+    { $set: { revokedAt: new Date() } },
+    { new: false },
+  );
+
   // Reuse detection: revoke entire family if a previously rotated token is replayed.
-  if (stored.revokedAt) {
+  if (!stored) {
     await RefreshToken.updateMany(
-      { familyId: stored.familyId, revokedAt: null },
+      { familyId: existing.familyId, revokedAt: null },
       { $set: { revokedAt: new Date() } },
     );
     const err = unauthorized('Refresh token reuse detected. Please log in again.', 'TOKEN_REUSED');
@@ -214,7 +221,9 @@ export async function rotateRefreshToken({ rawRefreshToken, meta = {} }) {
   }
 
   if (stored.expiresAt.getTime() < Date.now()) {
-    throw unauthorized('Refresh token expired', 'REFRESH_EXPIRED');
+    const err = unauthorized('Refresh token expired', 'REFRESH_EXPIRED');
+    err.clearRefreshCookie = true;
+    throw err;
   }
 
   const [user, membership, org] = await Promise.all([
@@ -228,7 +237,9 @@ export async function rotateRefreshToken({ rawRefreshToken, meta = {} }) {
   ]);
 
   if (!user || user.status !== 'active' || !membership || !org) {
-    throw unauthorized('Account or organization membership is no longer active', 'INVALID_SESSION');
+    const err = unauthorized('Account or organization membership is no longer active', 'INVALID_SESSION');
+    err.clearRefreshCookie = true;
+    throw err;
   }
 
   const nextTokens = await createSessionTokens({
@@ -240,9 +251,10 @@ export async function rotateRefreshToken({ rawRefreshToken, meta = {} }) {
     ipAddress: meta.ipAddress,
   });
 
-  stored.revokedAt = new Date();
-  stored.replacedByHash = nextTokens.refreshHash;
-  await stored.save();
+  await RefreshToken.updateOne(
+    { _id: stored._id },
+    { $set: { replacedByHash: nextTokens.refreshHash } },
+  );
 
   return {
     rawRefreshToken: nextTokens.rawRefreshToken,
@@ -263,13 +275,115 @@ export async function revokeRefreshToken(rawRefreshToken) {
   );
 }
 
+export async function listUserMemberships(userId) {
+  const memberships = await OrganizationMember.find({
+    userId,
+    status: { $in: ['active', 'invited'] },
+  })
+    .populate('organizationId', 'name defaultCurrency timezone isDemoSynthetic')
+    .sort({ createdAt: 1 })
+    .lean();
+
+  return memberships
+    .filter((m) => m.organizationId)
+    .map((m) => ({
+      memberId: String(m._id),
+      organizationId: String(m.organizationId._id),
+      name: m.organizationId.name,
+      defaultCurrency: m.organizationId.defaultCurrency,
+      timezone: m.organizationId.timezone,
+      role: m.role,
+      status: m.status,
+    }));
+}
+
+export async function switchOrganization({ userId, organizationId, rawRefreshToken, meta = {} }) {
+  const [user, membership, org] = await Promise.all([
+    User.findById(userId).lean(),
+    OrganizationMember.findOne({
+      userId,
+      organizationId,
+      status: 'active',
+    }).lean(),
+    Organization.findById(organizationId).lean(),
+  ]);
+
+  if (!user || user.status !== 'active') {
+    throw unauthorized('Account is not active', 'INVALID_SESSION');
+  }
+  if (!membership || !org) {
+    throw badRequest('You do not have an active membership in that organization', 'NO_MEMBERSHIP');
+  }
+
+  if (rawRefreshToken) {
+    await RefreshToken.updateOne(
+      { tokenHash: sha256Hex(rawRefreshToken), revokedAt: null },
+      { $set: { revokedAt: new Date() } },
+    );
+  }
+
+  const tokens = await createSessionTokens({
+    user,
+    organizationId: org._id,
+    role: membership.role,
+    userAgent: meta.userAgent,
+    ipAddress: meta.ipAddress,
+  });
+  const memberships = await listUserMemberships(user._id);
+
+  return {
+    rawRefreshToken: tokens.rawRefreshToken,
+    payload: {
+      ...formatAuthPayload({
+        accessToken: tokens.accessToken,
+        user,
+        org,
+        role: membership.role,
+      }),
+      memberships,
+    },
+  };
+}
+
+export async function respondToInvitation({ userId, memberId, accept = true }) {
+  const member = await OrganizationMember.findOne({
+    _id: memberId,
+    userId,
+    status: 'invited',
+  });
+  if (!member) {
+    throw badRequest('Pending invitation not found', 'INVITATION_NOT_FOUND');
+  }
+
+  if (accept) {
+    member.status = 'active';
+    await member.save();
+    return {
+      accepted: true,
+      organizationId: String(member.organizationId),
+      memberships: await listUserMemberships(userId),
+    };
+  }
+
+  await OrganizationMember.deleteOne({ _id: member._id });
+  return {
+    accepted: false,
+    organizationId: String(member.organizationId),
+    memberships: await listUserMemberships(userId),
+  };
+}
+
 export async function getCurrentSessionProfile({ user, organizationId, role }) {
-  const org = await Organization.findById(organizationId).lean();
+  const [org, memberships] = await Promise.all([
+    Organization.findById(organizationId).lean(),
+    listUserMemberships(user.id || user._id),
+  ]);
   return {
     user,
     organization: org ? toPublicOrganization(org) : null,
     role,
     permissions: getPermissionsForRole(role),
+    memberships,
   };
 }
 
@@ -323,19 +437,26 @@ export async function createPasswordResetRequest(rawEmail) {
 }
 
 export async function resetUserPassword({ token, newPassword }) {
-  const resetDoc = await PasswordResetToken.findOne({
-    tokenHash: sha256Hex(token),
-    usedAt: null,
-  });
-  if (!resetDoc || resetDoc.expiresAt.getTime() < Date.now()) {
-    throw badRequest('Invalid or expired password reset token', 'INVALID_RESET_TOKEN');
-  }
-
+  const tokenHash = sha256Hex(token);
   const passwordHash = await bcrypt.hash(newPassword, 12);
+
   await withTransaction(async (session) => {
-    await User.updateOne({ _id: resetDoc.userId }, { $set: { passwordHash } }, { session });
-    resetDoc.usedAt = new Date();
-    await resetDoc.save({ session });
+    const resetDoc = await PasswordResetToken.findOneAndUpdate(
+      { tokenHash, usedAt: null, expiresAt: { $gt: new Date() } },
+      { $set: { usedAt: new Date() } },
+      { session, new: true },
+    );
+    if (!resetDoc) {
+      throw badRequest('Invalid or expired password reset token', 'INVALID_RESET_TOKEN');
+    }
+
+    const user = await User.findById(resetDoc.userId).session(session);
+    if (!user || user.status !== 'active') {
+      throw badRequest('Account is not active and cannot reset password', 'ACCOUNT_SUSPENDED');
+    }
+
+    user.passwordHash = passwordHash;
+    await user.save({ session });
     await RefreshToken.updateMany(
       { userId: resetDoc.userId, revokedAt: null },
       { $set: { revokedAt: new Date() } },

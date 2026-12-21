@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { CURRENCIES, PERMISSIONS } from '@supplysense/contracts';
 import { fromMinorUnits, toMinorUnits } from '@supplysense/utils';
 import { orgApi } from '../../api/endpoints.js';
@@ -24,6 +24,24 @@ export function OrganizationTab() {
     lowMax: organization?.settings?.riskThresholds?.lowMax ?? 0.2,
     mediumMax: organization?.settings?.riskThresholds?.mediumMax ?? 0.5,
   });
+
+  useEffect(() => {
+    if (!organization) return;
+    const cur = organization.defaultCurrency || 'INR';
+    setForm({
+      name: organization.name || '',
+      defaultCurrency: cur,
+      timezone: organization.timezone || 'Asia/Kolkata',
+      lateDeliveryGraceDays: organization.settings?.lateDeliveryGraceDays ?? 0,
+      monthlyBudgetMajor:
+        organization.settings?.monthlyBudgetMinor !== null &&
+        organization.settings?.monthlyBudgetMinor !== undefined
+          ? String(fromMinorUnits(organization.settings.monthlyBudgetMinor, cur))
+          : '',
+      lowMax: organization.settings?.riskThresholds?.lowMax ?? 0.2,
+      mediumMax: organization.settings?.riskThresholds?.mediumMax ?? 0.5,
+    });
+  }, [organization]);
 
   async function save(e) {
     e.preventDefault();
@@ -75,7 +93,7 @@ export function OrganizationTab() {
             <Input id="org-grace" type="number" min="0" max="30" value={form.lateDeliveryGraceDays} onChange={(e) => setForm((p) => ({ ...p, lateDeliveryGraceDays: e.target.value }))} disabled={!editable} />
           </Field>
           <Field label="Monthly Budget" htmlFor="org-budget" hint="Optional purchasing cap.">
-            <Input id="org-budget" type="number" step="0.01" min="0" value={form.monthlyBudgetMajor} onChange={(e) => setForm((p) => ({ ...p, monthlyBudgetMajor: e.target.value }))} disabled={!editable} placeholder="No cap" />
+            <Input id="org-budget" type="number" step={form.defaultCurrency === 'JPY' ? '1' : '0.01'} min="0" value={form.monthlyBudgetMajor} onChange={(e) => setForm((p) => ({ ...p, monthlyBudgetMajor: e.target.value }))} disabled={!editable} placeholder="No cap" />
           </Field>
         </div>
         <fieldset className="border rounded-lg p-3 space-y-3" style={{ borderColor: 'var(--border-subtle)' }}>

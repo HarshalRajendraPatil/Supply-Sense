@@ -19,6 +19,17 @@ const workerEnvSchema = z.object({
   MONGODB_DB_NAME: z.string().default('supplysense'),
   REDIS_URL: z.string().min(1, 'REDIS_URL is required for @supplysense/worker'),
   LOCAL_STORAGE_DIR: z.string().default(path.resolve(__dirname, '../../../api/storage')),
+  STORAGE_DRIVER: z.enum(['local', 's3']).default('local'),
+  S3_BUCKET: z.string().trim().min(1).optional(),
+  S3_REGION: z.string().trim().min(1).optional(),
+  S3_ENDPOINT: z.string().trim().min(1).optional(),
+  S3_ACCESS_KEY_ID: z.string().trim().min(1).optional(),
+  S3_SECRET_ACCESS_KEY: z.string().trim().min(1).optional(),
+  S3_FORCE_PATH_STYLE: z
+    .enum(['true', 'false'])
+    .optional()
+    .transform((v) => (v === undefined ? undefined : v === 'true')),
+  S3_PRESIGN_EXPIRES_SECONDS: z.coerce.number().int().min(60).max(3600).default(600),
   WORKER_ID: z.string().default(`${os.hostname()}-${process.pid}`),
   WORKER_CONCURRENCY: z.coerce.number().int().min(1).max(32).optional(),
   OUTBOX_POLL_INTERVAL_MS: z.coerce.number().int().min(250).max(60000).default(2000),
@@ -46,6 +57,16 @@ export function loadWorkerEnv(source = process.env) {
     const errors = parsed.error.flatten().fieldErrors;
     console.error('Invalid worker environment configuration:', errors);
     throw new Error('Worker environment validation failed');
+  }
+  if (parsed.data.STORAGE_DRIVER === 's3') {
+    const missingS3 = [
+      !parsed.data.S3_BUCKET && 'S3_BUCKET',
+      !parsed.data.S3_ACCESS_KEY_ID && 'S3_ACCESS_KEY_ID',
+      !parsed.data.S3_SECRET_ACCESS_KEY && 'S3_SECRET_ACCESS_KEY',
+    ].filter(Boolean);
+    if (missingS3.length > 0) {
+      throw new Error(`Worker STORAGE_DRIVER=s3 requires: ${missingS3.join(', ')}`);
+    }
   }
   return Object.freeze({
     ...parsed.data,

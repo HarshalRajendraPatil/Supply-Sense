@@ -15,7 +15,7 @@ import { recordAuditLog } from '../../services/audit.service.js';
 import { badRequest, conflict, notFound } from '../../utils/AppError.js';
 import { assertAllExistInOrg } from '../../utils/tenantGuards.js';
 import { asyncHandler } from '../../utils/asyncHandler.js';
-import { buildPaginatedResponse } from '../../utils/pagination.js';
+import { buildPaginatedResponse, resolveSort } from '../../utils/pagination.js';
 import { computeLineItemsTotals } from './procurement.service.js';
 
 const router = express.Router();
@@ -26,21 +26,57 @@ router.get(
   requirePermission(PERMISSIONS.PROCUREMENT_READ),
   validate(paginationQuerySchema, 'query'),
   asyncHandler(async (req, res) => {
-    const { page, limit, search } = req.query;
+    const { page, limit, search, sortBy, sortOrder } = req.query;
     const filter = { organizationId: req.tenant.organizationId };
     if (req.query.approvalStatus) filter.approvalStatus = String(req.query.approvalStatus);
-    if (req.query.supplierId && objectIdSchema.safeParse(req.query.supplierId).success) {
+    if (req.query.supplierId) {
+      if (!objectIdSchema.safeParse(req.query.supplierId).success) {
+        throw badRequest('Invalid supplierId filter', 'INVALID_ID');
+      }
       filter.supplierId = req.query.supplierId;
     }
     if (search) {
-      filter.invoiceNumber = new RegExp(escapeRegExp(search), 'i');
+      const rx = new RegExp(escapeRegExp(search), 'i');
+      const [matchingSuppliers, matchingPos] = await Promise.all([
+        Supplier.find({
+          organizationId: req.tenant.organizationId,
+          $or: [{ name: rx }, { code: rx }],
+        })
+          .select('_id')
+          .lean(),
+        PurchaseOrder.find({
+          organizationId: req.tenant.organizationId,
+          orderNumber: rx,
+        })
+          .select('_id')
+          .lean(),
+      ]);
+      filter.$or = [
+        { invoiceNumber: rx },
+        { supplierTaxId: rx },
+        { notes: rx },
+        { approvalStatus: rx },
+        ...(matchingSuppliers.length > 0
+          ? [{ supplierId: { $in: matchingSuppliers.map((s) => s._id) } }]
+          : []),
+        ...(matchingPos.length > 0
+          ? [{ purchaseOrderId: { $in: matchingPos.map((p) => p._id) } }]
+          : []),
+      ];
     }
+
+    const sort = resolveSort(
+      sortBy,
+      sortOrder,
+      ['invoiceNumber', 'invoiceDate', 'totalAmountMinor', 'approvalStatus', 'createdAt'],
+      { invoiceDate: -1, createdAt: -1 },
+    );
 
     const [items, total] = await Promise.all([
       Invoice.find(filter)
         .populate('supplierId', 'name code')
         .populate('purchaseOrderId', 'orderNumber')
-        .sort({ invoiceDate: -1, createdAt: -1 })
+        .sort(sort)
         .skip((page - 1) * limit)
         .limit(limit)
         .lean(),
@@ -75,6 +111,9 @@ router.post(
       organizationId: req.tenant.organizationId,
     }).lean();
     if (!supplier) throw notFound('Supplier not found in organization');
+    if (supplier.status === 'archived') {
+      throw badRequest('Cannot create an invoice for an archived supplier', 'SUPPLIER_ARCHIVED');
+    }
 
     if (req.body.purchaseOrderId) {
       const po = await PurchaseOrder.findOne({
@@ -82,6 +121,12 @@ router.post(
         organizationId: req.tenant.organizationId,
       }).lean();
       if (!po) throw notFound('Purchase order not found in organization');
+      if (String(po.supplierId) !== String(supplier._id)) {
+        throw badRequest(
+          'Linked purchase order belongs to a different supplier',
+          'SUPPLIER_PO_MISMATCH',
+        );
+      }
     }
 
     if (req.body.documentId) {
@@ -190,13 +235,26 @@ router.patch(
       organizationId: req.tenant.organizationId,
     });
     if (!invoice) throw notFound('Invoice not found');
+    if (['approved', 'rejected'].includes(invoice.approvalStatus)) {
+      throw badRequest(
+        `Invoice is already finalized (${invoice.approvalStatus}) and cannot be changed`,
+        'INVOICE_ALREADY_FINALIZED',
+      );
+    }
 
-    const beforeStatus = invoice.approvalStatus;
+    const beforeState = {
+      invoiceNumber: invoice.invoiceNumber,
+      approvalStatus: invoice.approvalStatus,
+      notes: invoice.notes,
+    };
     invoice.approvalStatus = req.body.approvalStatus;
     if (req.body.notes) invoice.notes = `${invoice.notes ? `${invoice.notes}\n` : ''}${req.body.notes}`;
     if (req.body.approvalStatus === 'approved') {
       invoice.approvedByUserId = req.user.id;
       invoice.approvedAt = new Date();
+    } else {
+      invoice.approvedByUserId = null;
+      invoice.approvedAt = null;
     }
     await invoice.save();
 
@@ -206,8 +264,12 @@ router.patch(
       entityType: 'invoice',
       entityId: String(invoice._id),
       action: `invoice_${req.body.approvalStatus}`,
-      beforeState: { approvalStatus: beforeStatus },
-      afterState: { approvalStatus: invoice.approvalStatus },
+      beforeState,
+      afterState: {
+        invoiceNumber: invoice.invoiceNumber,
+        approvalStatus: invoice.approvalStatus,
+        notes: invoice.notes,
+      },
       correlationId: req.correlationId,
     });
 

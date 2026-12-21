@@ -9,6 +9,7 @@ import { Button, Field, Input, Modal, Select } from '../../components/ui/index.j
 export function RecordMovementModal({ open, onClose, products, warehouses, onSuccess }) {
   const toast = useToast();
   const [submitting, setSubmitting] = useState(false);
+  const [idemKey, setIdemKey] = useState('');
   const [form, setForm] = useState({
     productId: '',
     warehouseId: '',
@@ -19,6 +20,7 @@ export function RecordMovementModal({ open, onClose, products, warehouses, onSuc
 
   useEffect(() => {
     if (open) {
+      setIdemKey(`ui-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`);
       setForm((prev) => ({
         ...prev,
         productId: prev.productId || products[0]?.id || '',
@@ -34,10 +36,11 @@ export function RecordMovementModal({ open, onClose, products, warehouses, onSuc
       await inventoryApi.recordMovement({
         ...form,
         quantity: Number(form.quantity),
-        idempotencyKey: `ui-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+        idempotencyKey: idemKey || `ui-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
       });
       toast.success('Stock movement recorded atomically');
       setForm((prev) => ({ ...prev, quantity: '', notes: '' }));
+      setIdemKey(`ui-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`);
       onClose();
       onSuccess?.();
     } catch (err) {

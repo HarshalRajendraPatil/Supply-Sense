@@ -23,6 +23,7 @@ export function RecommendationReviewModal({ selected, suppliers = [], onClose, o
   useEffect(() => {
     if (!rec) return;
     setModifyMode(false);
+    setCreateDraftPo(true);
     setComments('');
     setModForm({
       recommendedQuantity: String(rec.recommendedQuantity || ''),
@@ -147,7 +148,7 @@ export function RecommendationReviewModal({ selected, suppliers = [], onClose, o
               <h2 className="text-sm font-semibold m-0">Modify Draft Recommendation</h2>
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <Field label="New Quantity" htmlFor="mod-qty" required>
-                  <Input id="mod-qty" type="number" min="1" value={modForm.recommendedQuantity} onChange={(e) => setModForm((p) => ({ ...p, recommendedQuantity: e.target.value }))} required />
+                  <Input id="mod-qty" type="number" min="1" step="1" value={modForm.recommendedQuantity} onChange={(e) => setModForm((p) => ({ ...p, recommendedQuantity: e.target.value }))} required />
                 </Field>
                 <Field label="Supplier" htmlFor="mod-sup" required>
                   <Select id="mod-sup" value={modForm.supplierId} onChange={(e) => setModForm((p) => ({ ...p, supplierId: e.target.value }))} required>

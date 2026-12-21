@@ -11,6 +11,7 @@ import {
   upsertSupplierProductSchema,
 } from '@supplysense/contracts';
 import { escapeRegExp, normalizeSku, normalizeUnitPriceMinor } from '@supplysense/utils';
+import { withTransaction } from '../../database/connection.js';
 import {
   InventoryBalance,
   Product,
@@ -56,7 +57,7 @@ router.get(
     const sort = resolveSort(
       sortBy,
       sortOrder,
-      ['sku', 'canonicalName', 'category', 'createdAt', 'standardCostMinor'],
+      ['sku', 'canonicalName', 'category', 'brand', 'baseUnit', 'status', 'createdAt', 'standardCostMinor'],
       { createdAt: -1 },
     );
 
@@ -197,7 +198,22 @@ router.post(
       entityType: 'product',
       entityId: String(product._id),
       action: 'product_created',
-      afterState: { sku: product.sku, canonicalName: product.canonicalName },
+      afterState: {
+        sku: product.sku,
+        canonicalName: product.canonicalName,
+        category: product.category,
+        brand: product.brand,
+        modelNumber: product.modelNumber,
+        description: product.description,
+        specifications: product.specifications || {},
+        baseUnit: product.baseUnit,
+        standardCostMinor: product.standardCostMinor,
+        currency: product.currency,
+        defaultReorderPoint: product.defaultReorderPoint,
+        defaultSafetyStock: product.defaultSafetyStock,
+        defaultMaxStock: product.defaultMaxStock,
+        status: product.status,
+      },
       correlationId: req.correlationId,
     });
 
@@ -254,10 +270,29 @@ router.patch(
     });
     if (!product) throw notFound('Product not found');
 
-    const beforeState = { sku: product.sku, canonicalName: product.canonicalName, status: product.status };
+    const pickAuditFields = (p) => ({
+      sku: p.sku,
+      canonicalName: p.canonicalName,
+      category: p.category,
+      brand: p.brand,
+      modelNumber: p.modelNumber,
+      description: p.description,
+      specifications: p.specifications ? JSON.parse(JSON.stringify(p.specifications)) : {},
+      baseUnit: p.baseUnit,
+      standardCostMinor: p.standardCostMinor,
+      currency: p.currency,
+      defaultReorderPoint: p.defaultReorderPoint,
+      defaultSafetyStock: p.defaultSafetyStock,
+      defaultMaxStock: p.defaultMaxStock,
+      status: p.status,
+    });
+    const beforeState = pickAuditFields(product);
     const updates = { ...req.body };
     if (updates.sku) updates.sku = normalizeSku(updates.sku);
     Object.assign(product, updates);
+    if (updates.specifications !== undefined) {
+      product.markModified('specifications');
+    }
     await product.save();
 
     await recordAuditLog({
@@ -267,7 +302,7 @@ router.patch(
       entityId: String(product._id),
       action: 'product_updated',
       beforeState,
-      afterState: { sku: product.sku, canonicalName: product.canonicalName, status: product.status },
+      afterState: pickAuditFields(product),
       correlationId: req.correlationId,
     });
 
@@ -312,35 +347,87 @@ router.post(
       organizationId: req.tenant.organizationId,
     }).lean();
     if (!product) throw notFound('Product not found');
-    await ensureSupplierBelongsToOrg(req.tenant.organizationId, req.body.supplierId);
+    if (product.status === 'archived') {
+      throw badRequest('Cannot link supplier offers to an archived product', 'PRODUCT_ARCHIVED');
+    }
+    const supplier = await ensureSupplierBelongsToOrg(req.tenant.organizationId, req.body.supplierId);
+    if (supplier.status === 'archived') {
+      throw badRequest('Cannot link supplier offers for an archived supplier', 'SUPPLIER_ARCHIVED');
+    }
 
     const normalizedUnitPriceMinor = normalizeUnitPriceMinor(
       req.body.lastKnownPriceMinor,
       req.body.packQuantity,
     );
 
-    if (req.body.isPreferred) {
-      await SupplierProduct.updateMany(
-        { organizationId: req.tenant.organizationId, productId: product._id },
-        { $set: { isPreferred: false } },
-      );
-    }
+    const { existingOffer, offer } = await withTransaction(async (session) => {
+      if (req.body.isPreferred) {
+        await SupplierProduct.updateMany(
+          { organizationId: req.tenant.organizationId, productId: product._id },
+          { $set: { isPreferred: false } },
+          { session },
+        );
+      }
 
-    const offer = await SupplierProduct.findOneAndUpdate(
-      {
+      const prev = await SupplierProduct.findOne({
         organizationId: req.tenant.organizationId,
         supplierId: req.body.supplierId,
         productId: product._id,
-      },
-      {
-        $set: {
-          ...req.body,
+      })
+        .session(session)
+        .lean();
+
+      const saved = await SupplierProduct.findOneAndUpdate(
+        {
+          organizationId: req.tenant.organizationId,
+          supplierId: req.body.supplierId,
           productId: product._id,
-          normalizedUnitPriceMinor,
         },
+        {
+          $set: {
+            ...req.body,
+            productId: product._id,
+            normalizedUnitPriceMinor,
+          },
+        },
+        { upsert: true, new: true, setDefaultsOnInsert: true, session },
+      ).lean();
+
+      return { existingOffer: prev, offer: saved };
+    });
+
+    await recordAuditLog({
+      organizationId: req.tenant.organizationId,
+      userId: req.user.id,
+      entityType: 'supplier_product',
+      entityId: String(offer._id),
+      action: existingOffer ? 'supplier_offer_updated' : 'supplier_offer_created',
+      beforeState: existingOffer
+        ? {
+            sku: product.sku,
+            supplierId: String(existingOffer.supplierId),
+            supplierProductName: existingOffer.supplierProductName,
+            lastKnownPriceMinor: existingOffer.lastKnownPriceMinor,
+            normalizedUnitPriceMinor: existingOffer.normalizedUnitPriceMinor,
+            packQuantity: existingOffer.packQuantity,
+            moq: existingOffer.moq,
+            leadTimeDays: existingOffer.leadTimeDays,
+            isPreferred: existingOffer.isPreferred,
+          }
+        : null,
+      afterState: {
+        sku: product.sku,
+        supplierId: String(offer.supplierId),
+        supplierProductName: offer.supplierProductName,
+        lastKnownPriceMinor: offer.lastKnownPriceMinor,
+        normalizedUnitPriceMinor: offer.normalizedUnitPriceMinor,
+        packQuantity: offer.packQuantity,
+        moq: offer.moq,
+        leadTimeDays: offer.leadTimeDays,
+        isPreferred: offer.isPreferred,
       },
-      { upsert: true, new: true, setDefaultsOnInsert: true },
-    ).lean();
+      correlationId: req.correlationId,
+    });
 
     return res.json({ supplierProduct: { ...offer, id: String(offer._id) } });
   }),

@@ -1,5 +1,5 @@
-import { useState } from 'react';
-import { Link, useNavigate, useSearchParams } from 'react-router-dom';
+import { useEffect, useRef, useState } from 'react';
+import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import { Eye, EyeOff, Moon, Sun } from 'lucide-react';
 import { CURRENCIES } from '@supplysense/contracts';
 import { useAuth } from '../../context/AuthContext.jsx';
@@ -107,6 +107,11 @@ export function LoginPage() {
   useDocumentTitle('Sign in');
   const { login } = useAuth();
   const navigate = useNavigate();
+  const location = useLocation();
+  const redirectTo =
+    typeof location.state?.from === 'string' && location.state.from.startsWith('/')
+      ? location.state.from
+      : '/';
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [error, setError] = useState('');
@@ -118,7 +123,7 @@ export function LoginPage() {
     setSubmitting(true);
     try {
       await login({ email, password });
-      navigate('/', { replace: true });
+      navigate(redirectTo, { replace: true });
     } catch (err) {
       setError(err.message || 'Unable to sign in');
     } finally {
@@ -192,19 +197,21 @@ export function LoginPage() {
           Sign in
         </Button>
 
-        <div
-          className="rounded-lg border px-3 py-2.5 text-xs space-y-1"
-          style={{
-            background: 'var(--bg-subtle)',
-            borderColor: 'var(--border-subtle)',
-            color: 'var(--text-muted)',
-          }}
-        >
-          <p className="font-medium m-0" style={{ color: 'var(--text-secondary)' }}>
-            Demo account (after running <code>npm run seed</code>)
-          </p>
-          <p className="m-0 font-mono-data">admin@supplysense.demo / Demo@1234</p>
-        </div>
+        {import.meta.env.DEV && (
+          <div
+            className="rounded-lg border px-3 py-2.5 text-xs space-y-1"
+            style={{
+              background: 'var(--bg-subtle)',
+              borderColor: 'var(--border-subtle)',
+              color: 'var(--text-muted)',
+            }}
+          >
+            <p className="font-medium m-0" style={{ color: 'var(--text-secondary)' }}>
+              Demo account (after running <code>npm run seed</code>)
+            </p>
+            <p className="m-0 font-mono-data">admin@supplysense.demo / Demo@1234</p>
+          </div>
+        )}
       </form>
     </AuthLayout>
   );
@@ -410,6 +417,11 @@ export function ResetPasswordPage() {
   const [error, setError] = useState('');
   const [done, setDone] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const redirectTimerRef = useRef(null);
+
+  useEffect(() => () => {
+    if (redirectTimerRef.current) clearTimeout(redirectTimerRef.current);
+  }, []);
 
   async function handleSubmit(e) {
     e.preventDefault();
@@ -418,7 +430,7 @@ export function ResetPasswordPage() {
     try {
       await authApi.resetPassword({ token, newPassword });
       setDone(true);
-      setTimeout(() => navigate('/login'), 1500);
+      redirectTimerRef.current = setTimeout(() => navigate('/login'), 1500);
     } catch (err) {
       setError(err.message);
     } finally {
@@ -450,7 +462,7 @@ export function ResetPasswordPage() {
         <Field label="Reset token" htmlFor="rp-token" required>
           <Input id="rp-token" value={token} onChange={(e) => setToken(e.target.value)} required />
         </Field>
-        <Field label="New password" htmlFor="rp-password" required>
+        <Field label="New password" htmlFor="rp-password" hint="At least 8 characters with uppercase, lowercase, and a number." required>
           <PasswordInput id="rp-password" value={newPassword} onChange={(e) => setNewPassword(e.target.value)} autoComplete="new-password" minLength={8} />
         </Field>
         <Button type="submit" loading={submitting} className="w-full">

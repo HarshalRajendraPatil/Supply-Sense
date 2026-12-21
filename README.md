@@ -2,7 +2,7 @@
 
 SupplySense is a B2B multi-tenant SaaS procurement intelligence platform built from [SupplySense_PRD_v1_4_MERN_Python_AI.md](./SupplySense_PRD_v1_4_MERN_Python_AI.md).
 
-We are building **MERN-first** (React, Express, Node.js, MongoDB/Mongoose, JavaScript ES modules) before layering on Redis/BullMQ queues, caching, S3/MinIO object storage, and private Python FastAPI AI/ML services.
+We are building **MERN-first** (React, Express, Node.js, MongoDB/Mongoose, JavaScript ES modules) and layering on Redis/BullMQ queues, caching, email delivery, S3/MinIO object storage, and private Python FastAPI AI/ML services.
 
 ---
 
@@ -29,7 +29,7 @@ We are building **MERN-first** (React, Express, Node.js, MongoDB/Mongoose, JavaS
   - Invoices with duplicate detection (`org + supplier + normalized invoiceNumber`) & approval workflow.
   - Deliveries recorded transactionally (updates PO received quantities/status, evaluates late flag with grace period, optionally posts atomic inventory receipts, recomputes `supplierMetrics`, and triggers late-delivery notification).
   - Rule-based deterministic procurement recommendations (`source: 'rule_based_mern'`) with full human review/modify/approve/reject/defer workflow, approval audit trail, and optional automatic Draft PO creation inside a MongoDB transaction.
-- [x] **Documents** (`/api/v1/documents`): pluggable local disk storage adapter (`LocalStorageAdapter` with HMAC-signed short-lived upload tokens, path-traversal protection, magic-byte validation for PDF/PNG/JPEG/XLSX/CSV, size limits), SHA-256 duplicate hash flagging, authorized download streaming, manual extraction editing, and transactional approval creating a verified `Invoice` + `ProcessingJob` + `OutboxEvent`.
+- [x] **Documents** (`/api/v1/documents`): dual-driver object storage (`@supplysense/storage` supporting `LocalStorageAdapter` with HMAC-signed short-lived upload tokens AND `S3StorageAdapter` with AWS SDK v3 presigned PUT/GET URLs for AWS S3, Cloudflare R2, Backblaze B2, and MinIO), path-traversal protection, single-pass SHA-256 + magic-byte validation for PDF/PNG/JPEG/XLSX/CSV (auto-deleting invalid/oversized S3 objects on complete), duplicate hash flagging, authorized streaming + `?mode=url` presigned GET downloads, per-document driver resolution (pre-existing `local` docs stay readable after switching to `s3`), manual extraction editing, and transactional approval creating a verified `Invoice` + `ProcessingJob` + `OutboxEvent`.
 - [x] **Dashboard, Notifications, Audit & Jobs**: aggregated KPI/chart/alert/activity summary (`/api/v1/dashboard/summary`), deduplicated in-app notifications, append-only audit log API, and durable public `processingJobs` API (no Redis internals exposed).
 - [x] **AI/BullMQ-Ready Endpoints (Honest Stubs)**: `/api/v1/forecasts`, `/api/v1/models/forecasting`, `/api/v1/anomalies`, `/api/v1/simulations`, and `/api/v1/assistant` backed by real MongoDB schemas; live LLM chat returns HTTP `503` (`AI_SERVICE_NOT_CONFIGURED`) and job triggers persist queued MongoDB `processingJobs` records (`202 Accepted`) awaiting BullMQ + Python AI services.
 - [x] Idempotent synthetic demo seed script (`npm run seed`) with all 4 roles and realistic industrial data clearly marked as synthetic (fixed duplicate supplier-product modulo collision during Atlas seeding).
@@ -54,7 +54,7 @@ We are building **MERN-first** (React, Express, Node.js, MongoDB/Mongoose, JavaS
     - Fixed `invoices.routes.js` populate typo (`document.processingStatus` instead of `status`), `queue.service.js` retry outbox payload preservation, cross-tenant ID validation on invoice creation & document extraction, finalized-document guard on `completeUpload`, `fulfillmentRate` all-cancelled edge case, `simulations` ID/date-range validation + SSE emit, `recommendations` action Zod validation, `inventory` CSV date & blank sales-qty guards, and `worker` `completed` job skip.
     - Fixed misleading badges (`InventoryPage` movement types & sales `unknown` availability, `ProductsPage` match attributes & `corrected` decision), `RecommendationReviewModal` toast typos (`deferred`/`rejected` + created PO #), `RecordDeliveryModal` remaining qty & reset, `ProductDetailModal` disabled supplier select during edit, `DocumentsPage` read-only `View` modal, `SuppliersPage` recent POs/deliveries + `Queue Refresh` button, `OverviewPage` clickable alerts + failed jobs card + `MERN + BullMQ Active` badge, `InventoryPage` / `AuthPages` `useSearchParams()`, `NotificationsPage` immediate bell badge sync, `IntelligencePages` Simulation modal + Anomaly `Dismiss` + honest Phase C copy, `AccountTab` email copy, `SettingsPage` error toast, and `swagger.js` full route coverage.
   - Updated Swagger spec for `DELETE /products/{id}/supplier-products/{offerId}` and `PATCH /inventory/balances/{id}/thresholds`; migrated last 2 auth forgot/reset calls to `authApi`.
-- [x] Backend Jest + Supertest test suite (`19/19` tests across `3/3` suites: unit helpers, RBAC, refresh-token rotation & replay detection, cross-tenant isolation, NoSQL injection defense, idempotent movements, CSV import, PO → Delivery → Metrics, Recommendation approval → Draft PO, signed document upload + magic bytes + duplicate SHA-256 + invoice approval, query-filter passthrough, job cancel & retry payload preservation, invoice document populate, simulation guards, and cross-tenant invoice/document checks).
+- [x] Backend Jest + Supertest test suite (`20/20` tests across `3/3` suites: unit helpers, RBAC, refresh-token rotation & replay detection, cross-tenant isolation, NoSQL injection defense, idempotent movements, CSV import, PO → Delivery → Metrics, Recommendation approval → Draft PO, signed local + presigned S3 document uploads, magic-byte auto-delete, `?mode=url` presigned GET + streaming download, duplicate SHA-256 + invoice approval, query-filter passthrough, job cancel & retry payload preservation, invoice document populate, simulation guards, and cross-tenant invoice/document checks).
 
 #### Frontend (`apps/web` — React 19 + Vite + React Router + Tailwind v4 + Recharts)
 - [x] Equal-intent **Light & Dark themes** powered by `<meta name="color-scheme">`, zero-FOUC inline script, `light-dark()` CSS tokens (with `prefers-color-scheme` fallback), native scrollbar/control theming, 2-state quick toggle in top bar, and 3-state selector (`System` / `Light` / `Dark`) in Settings.
@@ -76,13 +76,13 @@ We are building **MERN-first** (React, Express, Node.js, MongoDB/Mongoose, JavaS
   - Shared `@supplysense/queue` package defining all 11 canonical queues (`document-processing`, `product-matching`, `forecasting`, `price-anomaly-detection`, `supplier-risk`, `procurement-optimization`, `llm-report-generation`, `notifications`, `data-import`, `simulation`, `model-monitoring`), `OUTBOX_EVENT_TO_QUEUE` routing, `redis://` + `rediss://` TLS connection factory (Redis Cloud / Upstash ready), colon-safe `buildBullmqJobId`, and credential-redacted logging.
   - Upgraded `outboxEvents` schema with atomic claim locking (`status`: `pending`/`processing`/`published`/`dead_letter`, `lockedAt`, `lockedBy`, `nextAttemptAt`, `maxAttempts`, `lastError`).
   - Built `apps/worker` with dependency-injectable `outboxDispatcher` (atomic multi-worker claims, stale-lock recovery, exponential backoff, dead-lettering), shared `runJobLifecycle` wrapper, real MERN handlers (`document-processing`, `procurement-optimization`, `supplier-risk`, `notifications`, `data-import`), honest `pending_ai_phase` handlers for the 6 ML queues, optional health server (`WORKER_HEALTH_PORT`), and graceful `SIGINT`/`SIGTERM` shutdown.
-  - Wired API routes via `apps/api/src/services/queue.service.js`: `documents`, `forecasts`, `anomalies`, `simulations`, `recommendations/generate` (`async: true`), `POST /suppliers/:id/metrics/refresh`, and `POST /jobs/:id/retry` (`job.retry.requested`), plus `/api/v1/health` queue status reporting and `.env.example`.
+  - Wired API routes via `apps/api/src/services/queue.service.js`: `documents`, `forecasts`, `anomalies`, `simulations`, `recommendations/generate` (`async: true`), `POST /suppliers/:id/metrics/refresh`, and `POST /jobs/:id/retry` (`job.retry.requested`), plus `/api/v1/health` queue status reporting.
   - Scripts: `npm run dev:worker`, `npm run start:worker`, `npm run dev:all`, `npm run test:queue`, `npm run test:worker`.
-  - *To run live against hosted Redis:* add `REDIS_URL=rediss://default:<password>@<host>:<port>` to `.env` (see `.env.example`), then run `npm run dev:all` (or `npm run dev:worker`).
+  - *To run live against hosted Redis:* add `REDIS_URL=rediss://default:<password>@<host>:<port>` to `.env`, then run `npm run dev:all` (or `npm run dev:worker`).
 - [x] **Short-lived Redis caching** (`packages/queue/src/cache.js`, `apps/api/src/services/cache.service.js`, `apps/api/src/middleware/cacheInvalidation.js`): tenant-scoped `45s` TTL cache on `GET /api/v1/dashboard/summary` with `X-Cache: HIT | MISS | BYPASS`, optional `?refresh=true`, fail-open fallback to MongoDB, automatic post-write invalidation on mutating domain routes, and worker invalidation on terminal job states.
 - [x] **Server-Sent Events (SSE) for real-time job progress updates** (`packages/queue/src/events.js`, `apps/api/src/services/jobStream.service.js`, `GET /api/v1/jobs/stream`): single shared Redis Pub/Sub subscriber per API process (tenant-scoped channels, in-process fallback when Redis is absent), Bearer-authenticated streaming fetch client with auto-refresh & exponential reconnect (`apiEventStream`), live connection badge + accessible `<progress>` bar on `JobsPage.jsx`, and worker/outbox progress broadcasting.
 - [x] **Email delivery service (`packages/email`)**: pluggable `console` dev mode + `smtp` (**Nodemailer**) provider driven by the `notifications` BullMQ queue via transactional outbox. Branded XSS-safe HTML + plain-text templates for **password resets**, **organization invites**, and **critical stock / late-delivery alerts** (strictly honoring each user's `notificationPreferences.email` + category opt-in toggles; `devResetToken` / `temporaryPassword` remain non-production only). Scripts: `npm run test:email`.
-- [ ] Swap `LocalStorageAdapter` to AWS S3 / MinIO presigned URL adapter.
+- [x] **S3 / MinIO Object Storage (`packages/storage`)**: modular `@supplysense/storage` workspace package (`LocalStorageAdapter` + `S3StorageAdapter` via AWS SDK v3 with `requestChecksumCalculation: 'WHEN_REQUIRED'` and `responseChecksumValidation: 'WHEN_REQUIRED'` for Cloudflare R2, Backblaze B2, MinIO, and AWS S3 compatibility). Supports direct browser presigned PUT uploads, single-pass server-side stream inspection (size, SHA-256, 4 KB magic-byte peek) with automatic S3 cleanup on invalid/oversized files, `?mode=url` presigned GET downloads (falling back to streaming on `local`), `S3` driver badge in Documents UI, credential redaction in API/worker logs, fail-fast env validation, and backward-compatible per-document driver resolution across API and Worker so legacy `local` documents stay readable after switching to `STORAGE_DRIVER=s3`. Scripts: `npm run test:storage`.
 
 #### Phase C — Python AI/ML Services (`ai-services/` — FastAPI + Pydantic + `uv`)
 - [ ] Versioned JSON Schema / OpenAPI contract sync (`Node <-> Python`) and resilient authenticated internal HTTP client (`ai-client` with timeouts, retries, circuit breakers).
@@ -112,7 +112,6 @@ We are building **MERN-first** (React, Express, Node.js, MongoDB/Mongoose, JavaS
 Supply Sense/
 ├── package.json                  # npm workspaces root & scripts
 ├── .nvmrc                        # Node.js 22
-├── .env.example                  # Root reference env variables
 ├── README.md                     # This progress tracker & setup guide
 ├── docs/
 │   └── architecture.md           # MERN architecture & later BullMQ/AI extension seams
@@ -120,7 +119,8 @@ Supply Sense/
 │   ├── utils/                    # @supplysense/utils (money, inventory, dates, normalize)
 │   ├── contracts/                # @supplysense/contracts (shared Zod schemas, enums, RBAC)
 │   ├── queue/                    # @supplysense/queue (11 BullMQ queues, Redis, cache, SSE events)
-│   └── email/                    # @supplysense/email (console + Nodemailer SMTP, XSS-safe templates)
+│   ├── email/                    # @supplysense/email (console + Nodemailer SMTP, XSS-safe templates)
+│   └── storage/                  # @supplysense/storage (local disk + AWS SDK v3 S3/R2/B2/MinIO)
 ├── e2e/
 │   └── qa-suite.mjs              # Permanent Playwright E2E browser suite (39 checks)
 └── apps/
@@ -138,7 +138,7 @@ Supply Sense/
     │   └── tests/                # Jest + Supertest + mongodb-memory-server replica set
     ├── worker/                   # @supplysense/worker (outbox dispatcher + 11 BullMQ processors)
     │   ├── src/                  # config, outbox, processors (handlers + shared lifecycle), worker.js
-    │   └── tests/                # node:test unit tests (6 tests)
+    │   └── tests/                # node:test unit tests (7 tests)
     └── web/                      # @supplysense/web (React 19, Vite, Tailwind v4, Recharts)
         └── src/
             ├── api/              # Fetch client (auto refresh + SSE stream) & endpoints map
@@ -166,13 +166,29 @@ npm install
 ```
 
 ### 2. Configure Environment
-```bash
-cp apps/api/.env.example apps/api/.env
-```
-Edit `apps/api/.env` and set:
+Create `.env` (worker/root) and `apps/api/.env` with your real credentials (never commit `.env` files):
 - `MONGODB_URI` — your MongoDB Atlas connection string
 - `JWT_ACCESS_SECRET` — strong random 32+ char string
 - `STORAGE_SIGNING_SECRET` — strong random 32+ char string
+- `REDIS_URL` — optional hosted Redis URL (`rediss://...`) for BullMQ, caching, and SSE
+- `EMAIL_DRIVER` — `console` (default dev) or `smtp` (with `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`, `EMAIL_FROM`)
+
+#### Optional: S3 / Cloudflare R2 / Backblaze B2 / MinIO Object Storage
+Leave `STORAGE_DRIVER=local` (default) for local disk storage, or switch both `.env` (worker) and `apps/api/.env` (API) to `s3`:
+```env
+STORAGE_DRIVER=s3
+S3_BUCKET=<your-bucket-name>
+S3_REGION=auto
+S3_ENDPOINT=https://<ACCOUNT_ID>.r2.cloudflarestorage.com
+S3_ACCESS_KEY_ID=<your-access-key-id>
+S3_SECRET_ACCESS_KEY=<your-secret-access-key>
+S3_FORCE_PATH_STYLE=false
+S3_PRESIGN_EXPIRES_SECONDS=600
+```
+- **Cloudflare R2** uses `S3_REGION=auto` (auto-inferred when omitted) and `S3_FORCE_PATH_STYLE=false`.
+- **MinIO** (local Docker `http://127.0.0.1:9000`) auto-infers `S3_FORCE_PATH_STYLE=true`.
+- **Bucket CORS** (required for browser direct presigned `PUT` uploads from `http://localhost:5173`): allow methods `PUT`, `GET`, `HEAD`, header `Content-Type`, and expose header `ETag`.
+- Existing `storageDriver: "local"` documents remain readable/downloadable after switching to `s3`.
 
 ### 3. Sync Indexes & Seed Synthetic Demo Data (Optional)
 ```bash
@@ -198,12 +214,13 @@ npm run dev
 
 ### 5. Run Tests & Production Build
 ```bash
-npm run lint        # Syntax check across email, queue, worker, api, and web
-npm run test:email  # Email templates, console & SMTP socket tests (4 tests)
-npm run test:queue  # BullMQ queue/cache/event helpers (7 tests)
-npm run test:worker # Outbox dispatcher & processor lifecycle tests (6 tests)
-npm run test:api    # Jest + Supertest against mongodb-memory-server replica set (19 tests)
-npm run test:web    # Vitest + React Testing Library (9 tests)
-npm run build       # Vite production build for apps/web
-npm run test:e2e    # Playwright headless Chrome E2E suite (39 checks)
+npm run lint         # Syntax check across email, storage, queue, worker, api, and web
+npm run test:email   # Email templates, console & SMTP socket tests (4 tests)
+npm run test:storage # Local + S3 adapter unit & real SigV4 HTTP wire tests (5 tests)
+npm run test:queue   # BullMQ queue/cache/event helpers (7 tests)
+npm run test:worker  # Outbox dispatcher & processor lifecycle tests (7 tests)
+npm run test:api     # Jest + Supertest against mongodb-memory-server replica set (20 tests)
+npm run test:web     # Vitest + React Testing Library (9 tests)
+npm run build        # Vite production build for apps/web
+npm run test:e2e     # Playwright headless Chrome E2E suite (39 checks)
 ```

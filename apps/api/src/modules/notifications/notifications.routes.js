@@ -21,11 +21,25 @@ router.get(
   validate(listNotificationsQuerySchema, 'query'),
   asyncHandler(async (req, res) => {
     const { page, limit, unreadOnly } = req.query;
+    const userId = req.user.id;
     const baseFilter = {
       organizationId: req.tenant.organizationId,
-      $or: [{ userId: null }, { userId: req.user.id }],
+      $or: [{ userId: null }, { userId }],
     };
-    const filter = unreadOnly ? { ...baseFilter, isRead: false } : baseFilter;
+    const isReadExpr = (n) =>
+      n.userId ? Boolean(n.isRead) : Boolean(n.isRead) || (n.readByUserIds || []).some((id) => String(id) === String(userId));
+    const unreadQuery = {
+      ...baseFilter,
+      $and: [
+        {
+          $or: [
+            { userId, isRead: false },
+            { userId: null, isRead: false, readByUserIds: { $ne: userId } },
+          ],
+        },
+      ],
+    };
+    const filter = unreadOnly ? unreadQuery : baseFilter;
 
     const [items, total, unreadCount] = await Promise.all([
       Notification.find(filter)
@@ -34,12 +48,12 @@ router.get(
         .limit(limit)
         .lean(),
       Notification.countDocuments(filter),
-      Notification.countDocuments({ ...baseFilter, isRead: false }),
+      Notification.countDocuments(unreadQuery),
     ]);
 
     return res.json({
       ...buildPaginatedResponse({
-        items: items.map((n) => ({ ...n, id: String(n._id) })),
+        items: items.map((n) => ({ ...n, id: String(n._id), isRead: isReadExpr(n) })),
         total,
         page,
         limit,
@@ -54,17 +68,27 @@ router.patch(
   requirePermission(PERMISSIONS.NOTIFICATIONS_READ),
   asyncHandler(async (req, res) => {
     if (!objectIdSchema.safeParse(req.params.id).success) throw badRequest('Invalid notification ID');
-    const updated = await Notification.findOneAndUpdate(
-      {
-        _id: req.params.id,
-        organizationId: req.tenant.organizationId,
-        $or: [{ userId: null }, { userId: req.user.id }],
-      },
-      { $set: { isRead: true, readAt: new Date() } },
-      { new: true },
-    ).lean();
-    if (!updated) throw notFound('Notification not found');
-    return res.json({ notification: { ...updated, id: String(updated._id) } });
+    const existing = await Notification.findOne({
+      _id: req.params.id,
+      organizationId: req.tenant.organizationId,
+      $or: [{ userId: null }, { userId: req.user.id }],
+    });
+    if (!existing) throw notFound('Notification not found');
+
+    if (existing.userId) {
+      existing.isRead = true;
+      existing.readAt = existing.readAt || new Date();
+    } else {
+      const uid = String(req.user.id);
+      if (!(existing.readByUserIds || []).some((id) => String(id) === uid)) {
+        existing.readByUserIds.push(req.user.id);
+      }
+    }
+    await existing.save();
+
+    return res.json({
+      notification: { ...existing.toObject(), id: String(existing._id), isRead: true },
+    });
   }),
 );
 
@@ -72,14 +96,24 @@ router.post(
   '/read-all',
   requirePermission(PERMISSIONS.NOTIFICATIONS_READ),
   asyncHandler(async (req, res) => {
-    await Notification.updateMany(
-      {
-        organizationId: req.tenant.organizationId,
-        $or: [{ userId: null }, { userId: req.user.id }],
-        isRead: false,
-      },
-      { $set: { isRead: true, readAt: new Date() } },
-    );
+    await Promise.all([
+      Notification.updateMany(
+        {
+          organizationId: req.tenant.organizationId,
+          userId: req.user.id,
+          isRead: false,
+        },
+        { $set: { isRead: true, readAt: new Date() } },
+      ),
+      Notification.updateMany(
+        {
+          organizationId: req.tenant.organizationId,
+          userId: null,
+          readByUserIds: { $ne: req.user.id },
+        },
+        { $addToSet: { readByUserIds: req.user.id } },
+      ),
+    ]);
     return res.json({ message: 'All notifications marked as read' });
   }),
 );

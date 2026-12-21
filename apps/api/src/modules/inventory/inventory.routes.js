@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import express from 'express';
 import multer from 'multer';
 import {
@@ -8,7 +9,7 @@ import {
   recordSalesEntrySchema,
   updateBalanceThresholdsSchema,
 } from '@supplysense/contracts';
-import { normalizeSku, startOfUtcDay } from '@supplysense/utils';
+import { escapeRegExp, normalizeSku, startOfUtcDay } from '@supplysense/utils';
 import { env } from '../../config/env.js';
 import {
   InventoryBalance,
@@ -20,10 +21,12 @@ import {
 import { authenticate } from '../../middleware/auth.js';
 import { requirePermission } from '../../middleware/rbac.js';
 import { validate } from '../../middleware/validate.js';
+import { recordAuditLog } from '../../services/audit.service.js';
 import { parseTabularBuffer } from '../../services/csvParser.service.js';
 import { badRequest, notFound } from '../../utils/AppError.js';
 import { asyncHandler } from '../../utils/asyncHandler.js';
-import { buildPaginatedResponse } from '../../utils/pagination.js';
+import { validateFileMagicBytes } from '../../utils/fileValidation.js';
+import { buildPaginatedResponse, resolveSort } from '../../utils/pagination.js';
 import {
   enrichBalances,
   getIncomingStockMap,
@@ -42,8 +45,20 @@ router.get(
   '/',
   requirePermission(PERMISSIONS.INVENTORY_READ),
   asyncHandler(async (req, res) => {
-    const filter = { organizationId: req.tenant.organizationId };
-    if (req.query.warehouseId && objectIdSchema.safeParse(req.query.warehouseId).success) {
+    const activeProductIds = await Product.find({
+      organizationId: req.tenant.organizationId,
+      status: { $ne: 'archived' },
+    })
+      .select('_id')
+      .lean();
+    const filter = {
+      organizationId: req.tenant.organizationId,
+      productId: { $in: activeProductIds.map((p) => p._id) },
+    };
+    if (req.query.warehouseId) {
+      if (!objectIdSchema.safeParse(req.query.warehouseId).success) {
+        throw badRequest('Invalid warehouseId filter', 'INVALID_ID');
+      }
       filter.warehouseId = req.query.warehouseId;
     }
 
@@ -57,7 +72,7 @@ router.get(
     ]);
 
     let items = enrichBalances(
-      balances.filter((b) => b.productId && b.productId.status !== 'archived'),
+      balances.filter((b) => b.productId),
       incomingMap,
     );
 
@@ -75,6 +90,14 @@ router.get(
       );
     }
 
+    const total = items.length;
+    if (req.query.page !== undefined || req.query.limit !== undefined) {
+      const page = Math.max(1, Number.parseInt(String(req.query.page || 1), 10) || 1);
+      const limit = Math.min(100, Math.max(1, Number.parseInt(String(req.query.limit || 25), 10) || 25));
+      const paged = items.slice((page - 1) * limit, page * limit);
+      return res.json(buildPaginatedResponse({ items: paged, total, page, limit }));
+    }
+
     return res.json({ items });
   }),
 );
@@ -83,8 +106,17 @@ router.get(
   '/alerts',
   requirePermission(PERMISSIONS.INVENTORY_READ),
   asyncHandler(async (req, res) => {
+    const activeProductIds = await Product.find({
+      organizationId: req.tenant.organizationId,
+      status: { $ne: 'archived' },
+    })
+      .select('_id')
+      .lean();
     const [balances, incomingMap] = await Promise.all([
-      InventoryBalance.find({ organizationId: req.tenant.organizationId })
+      InventoryBalance.find({
+        organizationId: req.tenant.organizationId,
+        productId: { $in: activeProductIds.map((p) => p._id) },
+      })
         .populate('productId', 'sku canonicalName category baseUnit standardCostMinor currency defaultReorderPoint defaultSafetyStock defaultMaxStock status')
         .populate('warehouseId', 'name code')
         .lean(),
@@ -92,7 +124,7 @@ router.get(
     ]);
 
     const enriched = enrichBalances(
-      balances.filter((b) => b.productId && b.productId.status !== 'archived'),
+      balances.filter((b) => b.productId),
       incomingMap,
     );
 
@@ -100,6 +132,13 @@ router.get(
     const alerts = enriched.filter((item) => alertStatuses.has(item.stockStatus));
     const severityOrder = { out_of_stock: 0, critical: 1, low: 2, approaching_reorder: 3, overstock: 4 };
     alerts.sort((a, b) => (severityOrder[a.stockStatus] ?? 9) - (severityOrder[b.stockStatus] ?? 9));
+
+    if (req.query.page !== undefined || req.query.limit !== undefined) {
+      const page = Math.max(1, Number.parseInt(String(req.query.page || 1), 10) || 1);
+      const limit = Math.min(100, Math.max(1, Number.parseInt(String(req.query.limit || 25), 10) || 25));
+      const paged = alerts.slice((page - 1) * limit, page * limit);
+      return res.json(buildPaginatedResponse({ items: paged, total: alerts.length, page, limit }));
+    }
 
     return res.json({ items: alerts });
   }),
@@ -110,21 +149,62 @@ router.get(
   requirePermission(PERMISSIONS.INVENTORY_READ),
   validate(paginationQuerySchema, 'query'),
   asyncHandler(async (req, res) => {
-    const { page, limit } = req.query;
+    const { page, limit, search, sortBy, sortOrder } = req.query;
     const filter = { organizationId: req.tenant.organizationId };
-    if (req.query.productId && objectIdSchema.safeParse(req.query.productId).success) {
+    if (req.query.productId) {
+      if (!objectIdSchema.safeParse(req.query.productId).success) {
+        throw badRequest('Invalid productId filter', 'INVALID_ID');
+      }
       filter.productId = req.query.productId;
     }
-    if (req.query.warehouseId && objectIdSchema.safeParse(req.query.warehouseId).success) {
+    if (req.query.warehouseId) {
+      if (!objectIdSchema.safeParse(req.query.warehouseId).success) {
+        throw badRequest('Invalid warehouseId filter', 'INVALID_ID');
+      }
       filter.warehouseId = req.query.warehouseId;
     }
+    if (search) {
+      const rx = new RegExp(escapeRegExp(search), 'i');
+      const [matchingProducts, matchingWarehouses] = await Promise.all([
+        Product.find({
+          organizationId: req.tenant.organizationId,
+          $or: [{ sku: rx }, { canonicalName: rx }],
+        })
+          .select('_id')
+          .lean(),
+        Warehouse.find({
+          organizationId: req.tenant.organizationId,
+          $or: [{ name: rx }, { code: rx }],
+        })
+          .select('_id')
+          .lean(),
+      ]);
+      filter.$or = [
+        { movementType: rx },
+        { notes: rx },
+        { referenceType: rx },
+        ...(matchingProducts.length > 0
+          ? [{ productId: { $in: matchingProducts.map((p) => p._id) } }]
+          : []),
+        ...(matchingWarehouses.length > 0
+          ? [{ warehouseId: { $in: matchingWarehouses.map((w) => w._id) } }]
+          : []),
+      ];
+    }
+
+    const sort = resolveSort(
+      sortBy,
+      sortOrder,
+      ['occurredAt', 'movementType', 'quantity', 'resultingOnHand', 'createdAt'],
+      { occurredAt: -1, createdAt: -1 },
+    );
 
     const [items, total] = await Promise.all([
       InventoryMovement.find(filter)
         .populate('productId', 'sku canonicalName baseUnit')
         .populate('warehouseId', 'name code')
         .populate('createdByUserId', 'name email')
-        .sort({ occurredAt: -1, createdAt: -1 })
+        .sort(sort)
         .skip((page - 1) * limit)
         .limit(limit)
         .lean(),
@@ -171,12 +251,54 @@ router.patch(
   validate(updateBalanceThresholdsSchema),
   asyncHandler(async (req, res) => {
     if (!objectIdSchema.safeParse(req.params.id).success) throw badRequest('Invalid balance ID');
+    const existing = await InventoryBalance.findOne({
+      _id: req.params.id,
+      organizationId: req.tenant.organizationId,
+    })
+      .populate('productId', 'sku')
+      .populate('warehouseId', 'code')
+      .lean();
+    if (!existing) throw notFound('Inventory balance not found');
+
+    const nextRop = req.body.reorderPoint !== undefined ? req.body.reorderPoint : existing.reorderPoint;
+    const nextSs = req.body.safetyStock !== undefined ? req.body.safetyStock : existing.safetyStock;
+    const nextMax = req.body.maxStockLevel !== undefined ? req.body.maxStockLevel : existing.maxStockLevel;
+    if (nextSs !== null && nextSs !== undefined && nextRop !== null && nextRop !== undefined && nextSs > nextRop) {
+      throw badRequest('Safety stock cannot exceed reorder point', 'INVALID_THRESHOLDS');
+    }
+    if (nextMax !== null && nextMax !== undefined && nextRop !== null && nextRop !== undefined && nextRop > nextMax) {
+      throw badRequest('Reorder point cannot exceed max stock level', 'INVALID_THRESHOLDS');
+    }
+
     const balance = await InventoryBalance.findOneAndUpdate(
       { _id: req.params.id, organizationId: req.tenant.organizationId },
       { $set: req.body },
       { new: true },
     ).lean();
-    if (!balance) throw notFound('Inventory balance not found');
+
+    await recordAuditLog({
+      organizationId: req.tenant.organizationId,
+      userId: req.user.id,
+      entityType: 'inventory_balance',
+      entityId: String(balance._id),
+      action: 'thresholds_updated',
+      beforeState: {
+        sku: existing.productId?.sku || null,
+        warehouse: existing.warehouseId?.code || null,
+        reorderPoint: existing.reorderPoint,
+        safetyStock: existing.safetyStock,
+        maxStockLevel: existing.maxStockLevel ?? null,
+      },
+      afterState: {
+        sku: existing.productId?.sku || null,
+        warehouse: existing.warehouseId?.code || null,
+        reorderPoint: balance.reorderPoint,
+        safetyStock: balance.safetyStock,
+        maxStockLevel: balance.maxStockLevel ?? null,
+      },
+      correlationId: req.correlationId,
+    });
+
     return res.json({ balance: { ...balance, id: String(balance._id) } });
   }),
 );
@@ -187,10 +309,22 @@ router.post(
   upload.single('file'),
   asyncHandler(async (req, res) => {
     if (!req.file) throw badRequest('Please upload a CSV or XLSX file under field name "file"');
+    const lowerName = String(req.file.originalname || '').toLowerCase();
+    const isXlsx = lowerName.endsWith('.xlsx');
+    if (!isXlsx && !lowerName.endsWith('.csv')) {
+      throw badRequest('Only .csv and .xlsx files are accepted', 'INVALID_FILE_TYPE');
+    }
+    const importMime = isXlsx
+      ? 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+      : 'text/csv';
+    const sigCheck = validateFileMagicBytes(req.file.buffer, importMime);
+    if (!sigCheck.valid) {
+      throw badRequest(sigCheck.reason || 'Invalid file content signature', 'INVALID_FILE_SIGNATURE');
+    }
     const rows = await parseTabularBuffer(
       req.file.buffer,
       req.file.originalname,
-      req.file.mimetype,
+      importMime,
     );
 
     const [products, warehouses] = await Promise.all([
@@ -207,6 +341,8 @@ router.post(
     let skipped = 0;
     const errors = [];
 
+    const allowedMovementTypes = ['receipt', 'issue', 'adjustment_in', 'adjustment_out', 'reserve', 'release'];
+    const rowHashCounts = new Map();
     for (let i = 0; i < rows.length; i += 1) {
       const row = rows[i];
       const rowNum = i + 2;
@@ -230,6 +366,14 @@ router.post(
         skipped += 1;
         continue;
       }
+      if (!allowedMovementTypes.includes(movementType)) {
+        errors.push({
+          row: rowNum,
+          message: `Invalid movement_type "${movementType}". Expected one of: ${allowedMovementTypes.join(', ')}`,
+        });
+        skipped += 1;
+        continue;
+      }
       if (String(qtyRaw).trim() === '' || !Number.isFinite(qty) || qty <= 0) {
         errors.push({ row: rowNum, message: `Invalid quantity: ${qtyRaw}` });
         skipped += 1;
@@ -243,18 +387,24 @@ router.post(
         continue;
       }
 
+      const rowDateKey = row.date ? String(row.date).trim() : occurredAt.toISOString().slice(0, 10);
+      const contentFingerprint = crypto
+        .createHash('sha256')
+        .update([req.tenant.organizationId, sku, String(warehouseId), movementType, String(qty), rowDateKey, String(row.notes || '').trim()].join('|'))
+        .digest('hex')
+        .slice(0, 24);
+      const seenCount = rowHashCounts.get(contentFingerprint) || 0;
+      rowHashCounts.set(contentFingerprint, seenCount + 1);
       const idempotencyKey =
-        row.idempotency_key ||
-        `csv-inv-${req.file.originalname}-${rowNum}-${sku}-${whKey}-${qty}-${row.date || ''}`;
+        (row.idempotency_key && String(row.idempotency_key).trim()) ||
+        `csv-inv-${contentFingerprint}-${seenCount}`;
 
       try {
         const result = await recordInventoryMovement({
           organizationId: req.tenant.organizationId,
           warehouseId: String(warehouseId),
           productId: String(productId),
-          movementType: ['receipt', 'issue', 'adjustment_in', 'adjustment_out', 'reserve', 'release'].includes(movementType)
-            ? movementType
-            : 'receipt',
+          movementType,
           quantity: qty,
           referenceType: 'import',
           referenceId: req.file.originalname,
@@ -287,20 +437,60 @@ router.get(
   requirePermission(PERMISSIONS.SALES_READ),
   validate(paginationQuerySchema, 'query'),
   asyncHandler(async (req, res) => {
-    const { page, limit } = req.query;
+    const { page, limit, search, sortBy, sortOrder } = req.query;
     const filter = { organizationId: req.tenant.organizationId };
-    if (req.query.productId && objectIdSchema.safeParse(req.query.productId).success) {
+    if (req.query.productId) {
+      if (!objectIdSchema.safeParse(req.query.productId).success) {
+        throw badRequest('Invalid productId filter', 'INVALID_ID');
+      }
       filter.productId = req.query.productId;
     }
-    if (req.query.warehouseId && objectIdSchema.safeParse(req.query.warehouseId).success) {
+    if (req.query.warehouseId) {
+      if (!objectIdSchema.safeParse(req.query.warehouseId).success) {
+        throw badRequest('Invalid warehouseId filter', 'INVALID_ID');
+      }
       filter.warehouseId = req.query.warehouseId;
     }
+    if (search) {
+      const rx = new RegExp(escapeRegExp(search), 'i');
+      const [matchingProducts, matchingWarehouses] = await Promise.all([
+        Product.find({
+          organizationId: req.tenant.organizationId,
+          $or: [{ sku: rx }, { canonicalName: rx }],
+        })
+          .select('_id')
+          .lean(),
+        Warehouse.find({
+          organizationId: req.tenant.organizationId,
+          $or: [{ name: rx }, { code: rx }],
+        })
+          .select('_id')
+          .lean(),
+      ]);
+      filter.$or = [
+        { sourceReference: rx },
+        { availabilityStatus: rx },
+        ...(matchingProducts.length > 0
+          ? [{ productId: { $in: matchingProducts.map((p) => p._id) } }]
+          : []),
+        ...(matchingWarehouses.length > 0
+          ? [{ warehouseId: { $in: matchingWarehouses.map((w) => w._id) } }]
+          : []),
+      ];
+    }
+
+    const sort = resolveSort(
+      sortBy,
+      sortOrder,
+      ['date', 'quantitySold', 'availabilityStatus', 'sourceReference', 'createdAt'],
+      { date: -1 },
+    );
 
     const [items, total] = await Promise.all([
       SalesHistory.find(filter)
         .populate('productId', 'sku canonicalName baseUnit')
         .populate('warehouseId', 'name code')
-        .sort({ date: -1 })
+        .sort(sort)
         .skip((page - 1) * limit)
         .limit(limit)
         .lean(),
@@ -333,7 +523,13 @@ router.post(
       Warehouse.findOne({ _id: req.body.warehouseId, organizationId: req.tenant.organizationId }).lean(),
     ]);
     if (!product) throw notFound('Product not found in organization');
+    if (product.status === 'archived') {
+      throw badRequest(`Cannot record sales for archived product ${product.sku}`, 'PRODUCT_ARCHIVED');
+    }
     if (!warehouse) throw notFound('Warehouse not found in organization');
+    if (warehouse.status === 'archived') {
+      throw badRequest(`Cannot record sales for archived warehouse ${warehouse.code}`, 'WAREHOUSE_ARCHIVED');
+    }
 
     const dateUtc = startOfUtcDay(req.body.date);
     const entry = await SalesHistory.findOneAndUpdate(
@@ -363,10 +559,22 @@ router.post(
   upload.single('file'),
   asyncHandler(async (req, res) => {
     if (!req.file) throw badRequest('Please upload a CSV or XLSX file under field name "file"');
+    const lowerName = String(req.file.originalname || '').toLowerCase();
+    const isXlsx = lowerName.endsWith('.xlsx');
+    if (!isXlsx && !lowerName.endsWith('.csv')) {
+      throw badRequest('Only .csv and .xlsx files are accepted', 'INVALID_FILE_TYPE');
+    }
+    const importMime = isXlsx
+      ? 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+      : 'text/csv';
+    const sigCheck = validateFileMagicBytes(req.file.buffer, importMime);
+    if (!sigCheck.valid) {
+      throw badRequest(sigCheck.reason || 'Invalid file content signature', 'INVALID_FILE_SIGNATURE');
+    }
     const rows = await parseTabularBuffer(
       req.file.buffer,
       req.file.originalname,
-      req.file.mimetype,
+      importMime,
     );
 
     const [products, warehouses] = await Promise.all([
@@ -411,6 +619,15 @@ router.post(
         continue;
       }
 
+      if (!['available', 'stockout', 'unknown'].includes(availability)) {
+        errors.push({
+          row: rowNum,
+          message: `Invalid availability_status "${availability}". Expected one of: available, stockout, unknown`,
+        });
+        skipped += 1;
+        continue;
+      }
+
       await SalesHistory.findOneAndUpdate(
         {
           organizationId: req.tenant.organizationId,
@@ -422,15 +639,23 @@ router.post(
         {
           $set: {
             quantitySold: qty,
-            availabilityStatus: ['available', 'stockout', 'unknown'].includes(availability)
-              ? availability
-              : 'available',
+            availabilityStatus: availability,
           },
         },
         { upsert: true, new: true },
       );
       imported += 1;
     }
+
+    await recordAuditLog({
+      organizationId: req.tenant.organizationId,
+      userId: req.user.id,
+      entityType: 'sales_history',
+      entityId: String(req.tenant.organizationId),
+      action: 'sales_imported',
+      afterState: { fileName: req.file.originalname, totalRows: rows.length, imported, skipped },
+      correlationId: req.correlationId,
+    });
 
     return res.json({
       totalRows: rows.length,

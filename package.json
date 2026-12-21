@@ -21,14 +21,15 @@
     "build": "npm run build --workspace=@supplysense/web",
     "seed": "npm run seed --workspace=@supplysense/api",
     "db:indexes": "npm run db:indexes --workspace=@supplysense/api",
-    "test": "npm run test:email && npm run test:queue && npm run test:worker && npm run test:api && npm run test:web",
+    "test": "npm run test:email && npm run test:storage && npm run test:queue && npm run test:worker && npm run test:api && npm run test:web",
     "test:email": "npm run test --workspace=@supplysense/email",
+    "test:storage": "npm run test --workspace=@supplysense/storage",
     "test:queue": "npm run test --workspace=@supplysense/queue",
     "test:worker": "npm run test --workspace=@supplysense/worker",
     "test:api": "npm run test --workspace=@supplysense/api",
     "test:web": "npm run test --workspace=@supplysense/web",
     "test:e2e": "node e2e/qa-suite.mjs",
-    "lint": "npm run lint --workspace=@supplysense/email && npm run lint --workspace=@supplysense/queue && npm run lint --workspace=@supplysense/worker && npm run lint --workspace=@supplysense/api && npm run lint --workspace=@supplysense/web"
+    "lint": "npm run lint --workspace=@supplysense/email && npm run lint --workspace=@supplysense/storage && npm run lint --workspace=@supplysense/queue && npm run lint --workspace=@supplysense/worker && npm run lint --workspace=@supplysense/api && npm run lint --workspace=@supplysense/web"
   },
   "devDependencies": {
     "concurrently": "^9.1.2",

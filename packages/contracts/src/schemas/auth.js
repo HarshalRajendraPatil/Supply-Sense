@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { CURRENCIES } from '../enums.js';
+import { objectIdSchema } from '../pagination.js';
 
 export const passwordSchema = z
   .string()
@@ -50,4 +51,8 @@ export const updateProfileSchema = z.object({
       email: z.boolean().optional(),
     })
     .optional(),
+});
+
+export const switchOrganizationSchema = z.object({
+  organizationId: objectIdSchema,
 });

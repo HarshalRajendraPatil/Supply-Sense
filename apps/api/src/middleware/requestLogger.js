@@ -1,6 +1,10 @@
 import pinoHttp from 'pino-http';
 import { logger } from '../config/logger.js';
 
+function sanitizeUrl(rawUrl = '') {
+  return String(rawUrl).replace(/([?&](?:token|signature|sig|x-amz-signature|x-amz-security-token)=)[^&]+/gi, '$1[REDACTED]');
+}
+
 export const requestLogger = pinoHttp({
   logger,
   genReqId: (req) => req.correlationId,
@@ -13,7 +17,7 @@ export const requestLogger = pinoHttp({
     req: (req) => ({
       id: req.id,
       method: req.method,
-      url: req.url,
+      url: sanitizeUrl(req.url),
     }),
     res: (res) => ({
       statusCode: res.statusCode,

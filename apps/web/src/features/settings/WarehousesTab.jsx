@@ -131,7 +131,7 @@ export function WarehousesTab({ warehouses, showArchived, onToggleShowArchived, 
             <Input id="wh-loc" value={form.location} onChange={(e) => setForm((p) => ({ ...p, location: e.target.value }))} />
           </Field>
           <Field label="Capacity (units)" htmlFor="wh-cap">
-            <Input id="wh-cap" type="number" min="0" value={form.capacityUnits} onChange={(e) => setForm((p) => ({ ...p, capacityUnits: e.target.value }))} />
+            <Input id="wh-cap" type="number" min="0" step="1" value={form.capacityUnits} onChange={(e) => setForm((p) => ({ ...p, capacityUnits: e.target.value }))} />
           </Field>
           <div className="flex items-center gap-2">
             <input id="wh-def" type="checkbox" checked={form.isDefault} onChange={(e) => setForm((p) => ({ ...p, isDefault: e.target.checked }))} />

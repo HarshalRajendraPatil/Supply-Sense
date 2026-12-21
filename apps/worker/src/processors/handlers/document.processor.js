@@ -3,7 +3,7 @@
  * Verifies the stored file exists, refreshes SHA-256 duplicate metadata if needed,
  * and marks the document ready for human review (OCR/NLP plugs in during Phase C).
  */
-export function createDocumentProcessor({ Document, storage }) {
+export function createDocumentProcessor({ Document, storage, getStorageForDriver = null }) {
   return async function handleDocumentProcessing({ data, reportProgress }) {
     const documentId = data.documentId || data.aggregateId;
     if (!documentId || !data.organizationId) {
@@ -32,7 +32,9 @@ export function createDocumentProcessor({ Document, storage }) {
       };
     }
 
-    const stat = await storage.statObject(doc.storageKey);
+    const activeStorage =
+      typeof getStorageForDriver === 'function' ? getStorageForDriver(doc.storageDriver) : storage;
+    const stat = await activeStorage.statObject(doc.storageKey);
     if (!stat.exists) {
       const err = new Error('Uploaded file object not found in storage');
       err.code = 'STORAGE_OBJECT_MISSING';
@@ -46,18 +48,47 @@ export function createDocumentProcessor({ Document, storage }) {
       _id: { $ne: doc._id },
     }).lean();
 
-    doc.fileSize = stat.size;
-    doc.fileHash = stat.sha256;
-    doc.isDuplicate = Boolean(existingDuplicate);
-    doc.duplicateOfDocumentId = existingDuplicate ? existingDuplicate._id : null;
-    doc.processingStatus = 'awaiting_review';
-    await doc.save();
+    const updated = typeof Document.findOneAndUpdate === 'function'
+      ? await Document.findOneAndUpdate(
+          {
+            _id: doc._id,
+            organizationId: data.organizationId,
+            processingStatus: { $nin: ['completed', 'rejected'] },
+          },
+          {
+            $set: {
+              fileSize: stat.size,
+              fileHash: stat.sha256,
+              isDuplicate: Boolean(existingDuplicate),
+              duplicateOfDocumentId: existingDuplicate ? existingDuplicate._id : null,
+              processingStatus: 'awaiting_review',
+            },
+          },
+          { new: true },
+        )
+      : (() => {
+          doc.fileSize = stat.size;
+          doc.fileHash = stat.sha256;
+          doc.isDuplicate = Boolean(existingDuplicate);
+          doc.duplicateOfDocumentId = existingDuplicate ? existingDuplicate._id : null;
+          doc.processingStatus = 'awaiting_review';
+          return doc.save().then(() => doc);
+        })();
+
+    if (!updated) {
+      return {
+        status: 'cancelled',
+        progress: 100,
+        stage: 'already_finalized',
+        safeMessage: 'Document was finalized while verification was running.',
+      };
+    }
 
     return {
       status: 'awaiting_review',
       progress: 100,
       stage: 'awaiting_manual_review',
-      safeMessage: doc.isDuplicate
+      safeMessage: updated.isDuplicate
         ? 'Duplicate SHA-256 hash flagged by worker. Review manually before approving.'
         : 'File verified in storage by BullMQ worker. Automated OCR/NLP runs once Phase C Python AI services are enabled; manual review is ready now.',
     };

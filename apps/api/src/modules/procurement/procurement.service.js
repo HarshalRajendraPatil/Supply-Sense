@@ -116,10 +116,20 @@ export async function generateRuleBasedRecommendations({
     const productOffers = offersByProduct.get(prodId) || [];
     if (productOffers.length === 0) continue;
 
-    // Pick preferred supplier first, else lowest normalized price with risk-adjusted ranking
+    // Pick preferred supplier first, then matching org currency (avoid comparing raw minor units across currencies), then risk-adjusted price
+    const orgCurrency = org?.defaultCurrency || 'INR';
     const rankedOffers = [...productOffers].sort((a, b) => {
       if (a.isPreferred && !b.isPreferred) return -1;
       if (!a.isPreferred && b.isPreferred) return 1;
+      const aMatches = (a.currency || orgCurrency) === orgCurrency;
+      const bMatches = (b.currency || orgCurrency) === orgCurrency;
+      if (aMatches && !bMatches) return -1;
+      if (!aMatches && bMatches) return 1;
+      if ((a.currency || orgCurrency) !== (b.currency || orgCurrency)) {
+        const aMetric = metricMap.get(String(a.supplierId._id));
+        const bMetric = metricMap.get(String(b.supplierId._id));
+        return (aMetric?.lateDeliveryRate || 0) - (bMetric?.lateDeliveryRate || 0);
+      }
       const aMetric = metricMap.get(String(a.supplierId._id));
       const bMetric = metricMap.get(String(b.supplierId._id));
       const aPenalty = 1 + (aMetric?.lateDeliveryRate || 0) * 0.25;
@@ -143,22 +153,26 @@ export async function generateRuleBasedRecommendations({
     const salesStats = salesMap.get(`${whId}:${prodId}`);
     const avgDailyDemand = salesStats ? salesStats.totalSold / Math.max(1, lookbackDays) : 0;
     const safetyStock =
-      balance.safetyStock ||
-      product.defaultSafetyStock ||
-      calculateRuleBasedSafetyStock({
-        averageDailyDemand: avgDailyDemand,
-        leadTimeDays,
-        lateDeliveryRate: lateRate,
-      });
+      balance.safetyStock !== null && balance.safetyStock !== undefined
+        ? balance.safetyStock
+        : product.defaultSafetyStock > 0
+          ? product.defaultSafetyStock
+          : calculateRuleBasedSafetyStock({
+              averageDailyDemand: avgDailyDemand,
+              leadTimeDays,
+              lateDeliveryRate: lateRate,
+            });
 
     const reorderPoint =
-      balance.reorderPoint ||
-      product.defaultReorderPoint ||
-      calculateReorderPoint({
-        averageDailyDemand: avgDailyDemand,
-        leadTimeDays,
-        safetyStock,
-      });
+      balance.reorderPoint !== null && balance.reorderPoint !== undefined
+        ? balance.reorderPoint
+        : product.defaultReorderPoint > 0
+          ? product.defaultReorderPoint
+          : calculateReorderPoint({
+              averageDailyDemand: avgDailyDemand,
+              leadTimeDays,
+              safetyStock,
+            });
 
     const targetStock = Math.ceil(avgDailyDemand * horizonDays + safetyStock);
     const needed = Math.max(reorderPoint, targetStock) - inventoryPosition;
@@ -168,12 +182,12 @@ export async function generateRuleBasedRecommendations({
     }
     if (needed <= 0) continue;
 
-    // Avoid spamming duplicate active draft recommendations for the same SKU+warehouse
+    // Avoid spamming duplicate active draft/modified recommendations for the same SKU+warehouse
     const existingDraft = await ProcurementRecommendation.findOne({
       organizationId,
       productId: product._id,
       warehouseId: warehouse._id,
-      status: 'draft',
+      status: { $in: ['draft', 'modified'] },
     }).lean();
     if (existingDraft) continue;
 
@@ -259,7 +273,8 @@ export async function createDraftPoFromRecommendation(
     offer?.normalizedUnitPriceMinor ??
     Math.round(recommendation.estimatedCostMinor / Math.max(1, recommendation.recommendedQuantity));
 
-  const orderNumber = `PO-REC-${Date.now().toString(36).toUpperCase()}`;
+  const suffix = Math.random().toString(16).slice(2, 6).toUpperCase();
+  const orderNumber = `PO-REC-${Date.now().toString(36).toUpperCase()}-${suffix}`;
   const totals = computeLineItemsTotals([
     {
       productId: recommendation.productId,

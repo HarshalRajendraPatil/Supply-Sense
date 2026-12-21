@@ -490,9 +490,9 @@ export function Modal({ open, onClose, title, children, size = 'md' }) {
         className="flex items-center justify-between gap-4 border-b px-5 py-4 shrink-0"
         style={{ borderColor: 'var(--border-subtle)' }}
       >
-        <h1 id={titleId} className="text-lg font-semibold m-0" style={{ color: 'var(--text-primary)' }}>
+        <h2 id={titleId} className="text-lg font-semibold m-0" style={{ color: 'var(--text-primary)' }}>
           {title}
-        </h1>
+        </h2>
         <button
           type="button"
           onClick={() => dialogRef.current?.close()}

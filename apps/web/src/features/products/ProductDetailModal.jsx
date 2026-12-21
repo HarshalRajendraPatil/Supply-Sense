@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Pencil, Plus, Trash2 } from 'lucide-react';
 import { CURRENCIES, PERMISSIONS, PRODUCT_UNITS } from '@supplysense/contracts';
 import { fromMinorUnits, toMinorUnits } from '@supplysense/utils';
@@ -35,16 +35,20 @@ export function ProductDetailModal({ productId, onClose, onChanged }) {
     isPreferred: false,
   });
 
+  const detailReqRef = useRef(0);
   const loadDetail = useCallback(async () => {
     if (!productId) return;
+    const reqId = ++detailReqRef.current;
     try {
       const [prodRes, supRes] = await Promise.all([
         productsApi.get(productId),
         suppliersApi.list({ limit: 100 }),
       ]);
+      if (reqId !== detailReqRef.current) return;
       setDetail(prodRes);
       setSuppliers(supRes.items || []);
     } catch (err) {
+      if (reqId !== detailReqRef.current) return;
       toast.error(err.message);
     }
   }, [productId, toast]);
@@ -165,6 +169,47 @@ export function ProductDetailModal({ productId, onClose, onChanged }) {
             </Card>
           </div>
 
+          {(product.brand || product.modelNumber || product.description || (product.specifications && Object.keys(product.specifications).length > 0)) && (
+            <Card className="p-3.5 space-y-2.5" style={{ background: 'var(--bg-subtle)' }}>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-xs">
+                <div>
+                  <span style={{ color: 'var(--text-muted)' }}>Brand: </span>
+                  <span className="font-medium">{product.brand || '—'}</span>
+                </div>
+                <div>
+                  <span style={{ color: 'var(--text-muted)' }}>Model: </span>
+                  <span className="font-mono-data font-medium">{product.modelNumber || '—'}</span>
+                </div>
+                <div>
+                  <span style={{ color: 'var(--text-muted)' }}>Standard Cost: </span>
+                  <span className="font-mono-data font-medium">{formatCurrency(product.standardCostMinor, product.currency)}</span>
+                </div>
+              </div>
+              {product.description && (
+                <p className="text-xs m-0" style={{ color: 'var(--text-secondary)' }}>{product.description}</p>
+              )}
+              {product.specifications && Object.keys(product.specifications).length > 0 && (
+                <div className="space-y-1.5 pt-1 border-t" style={{ borderColor: 'var(--border-subtle)' }}>
+                  <p className="text-xs font-semibold uppercase tracking-wide m-0" style={{ color: 'var(--text-muted)' }}>
+                    Specifications
+                  </p>
+                  <div className="flex flex-wrap gap-2">
+                    {Object.entries(product.specifications).map(([k, v]) => (
+                      <span
+                        key={k}
+                        className="inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-xs"
+                        style={{ background: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}
+                      >
+                        <span style={{ color: 'var(--text-muted)' }}>{k}:</span>
+                        <span className="font-mono-data font-medium">{typeof v === 'boolean' ? (v ? 'Yes' : 'No') : String(v)}</span>
+                      </span>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </Card>
+          )}
+
           {/* Supplier Offers & MOQ Section */}
           <div className="space-y-3">
             <div className="flex items-center justify-between gap-2">
@@ -240,10 +285,14 @@ export function ProductDetailModal({ productId, onClose, onChanged }) {
 
             <DataTable
               caption="Supplier offers for this canonical SKU"
+              compact
+              defaultPageSize={5}
+              searchPlaceholder="Search supplier offers..."
               columns={[
                 {
                   key: 'supplier',
                   label: 'Supplier',
+                  sortValue: (r) => r.supplier?.name || '',
                   render: (r) => (
                     <div className="flex items-center gap-2 flex-wrap">
                       <span className="font-medium">{r.supplier?.name || '—'}</span>
@@ -252,13 +301,14 @@ export function ProductDetailModal({ productId, onClose, onChanged }) {
                   ),
                 },
                 { key: 'packQuantity', label: 'Pack', align: 'right' },
-                { key: 'normalized', label: 'Unit Price (Norm.)', align: 'right', render: (r) => formatCurrency(r.normalizedUnitPriceMinor, r.currency) },
+                { key: 'normalized', label: 'Unit Price (Norm.)', align: 'right', sortValue: (r) => r.normalizedUnitPriceMinor ?? 0, render: (r) => formatCurrency(r.normalizedUnitPriceMinor, r.currency) },
                 { key: 'moq', label: 'MOQ', align: 'right' },
                 { key: 'leadTimeDays', label: 'Lead Time', align: 'right', render: (r) => `${r.leadTimeDays}d` },
                 {
                   key: 'actions',
                   label: 'Actions',
                   align: 'right',
+                  sortable: false,
                   render: (r) =>
                     canEditOffers ? (
                       <div className="inline-flex gap-1">
@@ -282,8 +332,11 @@ export function ProductDetailModal({ productId, onClose, onChanged }) {
             <h2 className="text-sm font-semibold mb-2">Warehouse Stock Balances</h2>
             <DataTable
               caption="Warehouse balances for this product"
+              compact
+              defaultPageSize={5}
+              searchPlaceholder="Search warehouses..."
               columns={[
-                { key: 'warehouse', label: 'Warehouse', render: (r) => r.warehouse?.name || '—' },
+                { key: 'warehouse', label: 'Warehouse', sortValue: (r) => r.warehouse?.name || '', render: (r) => r.warehouse?.name || '—' },
                 { key: 'onHandQuantity', label: 'On-Hand', align: 'right' },
                 { key: 'reservedQuantity', label: 'Reserved', align: 'right' },
                 { key: 'reorderPoint', label: 'ROP', align: 'right' },

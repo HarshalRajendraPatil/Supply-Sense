@@ -7,6 +7,20 @@ import {
 } from '../enums.js';
 import { objectIdSchema } from '../pagination.js';
 
+export const productSpecificationsSchema = z
+  .record(
+    z
+      .string()
+      .trim()
+      .min(1, 'Specification key cannot be empty')
+      .max(60, 'Specification key must be at most 60 characters')
+      .refine((k) => !k.startsWith('$') && !k.includes('.'), {
+        message: 'Specification key cannot start with "$" or contain "."',
+      }),
+    z.union([z.string().max(300), z.number().finite(), z.boolean()]),
+  )
+  .default({});
+
 export const createProductSchema = z.object({
   sku: z.string().trim().min(1, 'SKU is required').max(80),
   canonicalName: z.string().trim().min(2, 'Product name is required').max(200),
@@ -14,7 +28,7 @@ export const createProductSchema = z.object({
   brand: z.string().trim().max(100).default(''),
   modelNumber: z.string().trim().max(100).default(''),
   description: z.string().trim().max(1000).default(''),
-  specifications: z.record(z.string(), z.union([z.string(), z.number(), z.boolean()])).default({}),
+  specifications: productSpecificationsSchema,
   baseUnit: z.enum(PRODUCT_UNITS).default('unit'),
   defaultReorderPoint: z.number().int().min(0).default(0),
   defaultSafetyStock: z.number().int().min(0).default(0),

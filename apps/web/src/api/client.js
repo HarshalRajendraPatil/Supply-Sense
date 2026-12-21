@@ -1,9 +1,14 @@
 let memoryAccessToken = null;
 let refreshInFlight = null;
 let onUnauthorizedHandler = null;
+let sessionGeneration = 0;
 
 export function setAccessToken(token) {
   memoryAccessToken = token || null;
+}
+
+export function bumpSessionGeneration() {
+  sessionGeneration += 1;
 }
 
 export function getAccessToken() {
@@ -14,23 +19,26 @@ export function setUnauthorizedHandler(fn) {
   onUnauthorizedHandler = fn;
 }
 
-async function attemptRefresh() {
+export async function attemptRefresh() {
   if (refreshInFlight) return refreshInFlight;
+  const startGen = sessionGeneration;
   refreshInFlight = fetch('/api/v1/auth/refresh', {
     method: 'POST',
     credentials: 'include',
   })
     .then(async (res) => {
+      if (startGen !== sessionGeneration) return null;
       if (!res.ok) {
         setAccessToken(null);
         return null;
       }
       const data = await res.json();
+      if (startGen !== sessionGeneration) return null;
       setAccessToken(data.accessToken);
       return data;
     })
     .catch(() => {
-      setAccessToken(null);
+      if (startGen === sessionGeneration) setAccessToken(null);
       return null;
     })
     .finally(() => {
@@ -102,14 +110,28 @@ export async function apiRequest(path, options = {}) {
   return payload;
 }
 
-export async function apiDownload(path, fallbackFileName = 'document') {
+export async function apiDownload(path, fallbackFileName = 'document', _retried = false) {
   const headers = {};
   if (memoryAccessToken) headers.Authorization = `Bearer ${memoryAccessToken}`;
   const res = await fetch(path.startsWith('/api') ? path : `/api/v1${path}`, {
     credentials: 'include',
     headers,
   });
-  if (!res.ok) throw new ApiError('Failed to download file', res.status);
+  if (res.status === 401 && !_retried) {
+    const refreshed = await attemptRefresh();
+    if (refreshed?.accessToken) {
+      return apiDownload(path, fallbackFileName, true);
+    }
+    onUnauthorizedHandler?.();
+  }
+  if (!res.ok) {
+    const payload = await res.json().catch(() => null);
+    throw new ApiError(
+      payload?.error?.message || `Failed to download file (${res.status})`,
+      res.status,
+      payload?.error?.code || 'DOWNLOAD_ERROR',
+    );
+  }
   const blob = await res.blob();
   const url = URL.createObjectURL(blob);
   const link = document.createElement('a');
@@ -158,15 +180,19 @@ function parseSseFrames(buffer) {
 export function apiEventStream(path, { onEvent, onStatus, signal } = {}) {
   const url = path.startsWith('/api') ? path : `/api/v1${path}`;
   let attempt = 0;
+  let consecutive401 = 0;
   let stopped = false;
+  const localController = new AbortController();
+  const abortHandler = () => localController.abort();
+  signal?.addEventListener('abort', abortHandler, { once: true });
 
-  const stopCheck = () => stopped || Boolean(signal?.aborted);
+  const stopCheck = () => stopped || Boolean(signal?.aborted) || localController.signal.aborted;
 
   async function sleep(ms) {
     if (stopCheck()) return;
     await new Promise((resolve) => {
       const timer = setTimeout(resolve, ms);
-      signal?.addEventListener('abort', () => {
+      localController.signal.addEventListener('abort', () => {
         clearTimeout(timer);
         resolve();
       }, { once: true });
@@ -184,10 +210,16 @@ export function apiEventStream(path, { onEvent, onStatus, signal } = {}) {
           method: 'GET',
           credentials: 'include',
           headers,
-          signal,
+          signal: localController.signal,
         });
 
         if (res.status === 401) {
+          consecutive401 += 1;
+          if (consecutive401 > 1) {
+            onStatus?.('disconnected');
+            onUnauthorizedHandler?.();
+            return;
+          }
           const refreshed = await attemptRefresh();
           if (!refreshed?.accessToken) {
             onStatus?.('disconnected');
@@ -202,6 +234,7 @@ export function apiEventStream(path, { onEvent, onStatus, signal } = {}) {
         }
 
         attempt = 0;
+        consecutive401 = 0;
         onStatus?.('connected');
 
         const reader = res.body.getReader();
@@ -233,5 +266,7 @@ export function apiEventStream(path, { onEvent, onStatus, signal } = {}) {
   connectLoop();
   return () => {
     stopped = true;
+    localController.abort();
+    signal?.removeEventListener('abort', abortHandler);
   };
 }

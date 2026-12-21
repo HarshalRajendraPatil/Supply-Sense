@@ -9,6 +9,13 @@ export const authApi = {
   register: (body) => apiRequest('/auth/register', { method: 'POST', body }),
   logout: () => apiRequest('/auth/logout', { method: 'POST' }),
   me: () => apiRequest('/auth/me'),
+  listOrganizations: () => apiRequest('/auth/organizations'),
+  switchOrganization: (organizationId) =>
+    apiRequest('/auth/switch-organization', { method: 'POST', body: { organizationId } }),
+  acceptInvitation: (memberId) =>
+    apiRequest(`/auth/invitations/${memberId}/accept`, { method: 'POST' }),
+  declineInvitation: (memberId) =>
+    apiRequest(`/auth/invitations/${memberId}/decline`, { method: 'POST' }),
   forgotPassword: (email) => apiRequest('/auth/forgot-password', { method: 'POST', body: { email } }),
   resetPassword: (body) => apiRequest('/auth/reset-password', { method: 'POST', body }),
 };
@@ -68,14 +75,24 @@ export const suppliersApi = {
   compare: (productId) => apiRequest(`/suppliers/compare?productId=${encodeURIComponent(productId)}`),
 };
 
+function toQueryString(paramsOrLimit, fallbackKey = 'limit') {
+  const obj = typeof paramsOrLimit === 'number' ? { [fallbackKey]: paramsOrLimit } : paramsOrLimit;
+  return new URLSearchParams(
+    Object.entries(obj || {}).filter(([, v]) => v !== undefined && v !== null && v !== ''),
+  ).toString();
+}
+
 export const inventoryApi = {
   listBalances: (params = {}) => {
-    const qs = new URLSearchParams(params).toString();
+    const qs = toQueryString(params);
     return apiRequest(`/inventory${qs ? `?${qs}` : ''}`);
   },
   getBySku: (sku) => apiRequest(`/inventory/${encodeURIComponent(sku)}`),
   listAlerts: () => apiRequest('/inventory/alerts'),
-  listMovements: (limit = 50) => apiRequest(`/inventory/movements?limit=${limit}`),
+  listMovements: (params = 50) => {
+    const qs = toQueryString(params);
+    return apiRequest(`/inventory/movements${qs ? `?${qs}` : ''}`);
+  },
   recordMovement: (body) => apiRequest('/inventory/movements', { method: 'POST', body }),
   updateThresholds: (balanceId, body) =>
     apiRequest(`/inventory/balances/${balanceId}/thresholds`, { method: 'PATCH', body }),
@@ -85,12 +102,18 @@ export const inventoryApi = {
     const endpoint = mode === 'sales' ? '/inventory/sales/import' : '/inventory/import';
     return apiRequest(endpoint, { method: 'POST', body: formData, isFormData: true });
   },
-  listSales: (limit = 50) => apiRequest(`/inventory/sales?limit=${limit}`),
+  listSales: (params = 50) => {
+    const qs = toQueryString(params);
+    return apiRequest(`/inventory/sales${qs ? `?${qs}` : ''}`);
+  },
   recordSalesEntry: (body) => apiRequest('/inventory/sales', { method: 'POST', body }),
 };
 
 export const procurementApi = {
-  listRecommendations: (limit = 50) => apiRequest(`/recommendations?limit=${limit}`),
+  listRecommendations: (params = 50) => {
+    const qs = toQueryString(params);
+    return apiRequest(`/recommendations${qs ? `?${qs}` : ''}`);
+  },
   getRecommendation: (id) => apiRequest(`/recommendations/${id}`),
   generateRecommendations: (body = {}) =>
     apiRequest('/recommendations/generate', { method: 'POST', body }),
@@ -98,7 +121,10 @@ export const procurementApi = {
     apiRequest(`/recommendations/${id}`, { method: 'PATCH', body }),
   decideRecommendation: (id, action, body) =>
     apiRequest(`/recommendations/${id}/${action}`, { method: 'POST', body }),
-  listPurchaseOrders: (limit = 50) => apiRequest(`/purchase-orders?limit=${limit}`),
+  listPurchaseOrders: (params = 50) => {
+    const qs = toQueryString(params);
+    return apiRequest(`/purchase-orders${qs ? `?${qs}` : ''}`);
+  },
   getPurchaseOrder: (id) => apiRequest(`/purchase-orders/${id}`),
   createPurchaseOrder: (body) => apiRequest('/purchase-orders', { method: 'POST', body }),
   updatePoStatus: (id, status, notes) =>
@@ -106,7 +132,12 @@ export const procurementApi = {
       method: 'PATCH',
       body: notes ? { status, notes } : { status },
     }),
-  listInvoices: (limit = 50) => apiRequest(`/invoices?limit=${limit}`),
+  archivePurchaseOrder: (id) => apiRequest(`/purchase-orders/${id}/archive`, { method: 'POST' }),
+  restorePurchaseOrder: (id) => apiRequest(`/purchase-orders/${id}/restore`, { method: 'POST' }),
+  listInvoices: (params = 50) => {
+    const qs = toQueryString(params);
+    return apiRequest(`/invoices${qs ? `?${qs}` : ''}`);
+  },
   getInvoice: (id) => apiRequest(`/invoices/${id}`),
   createInvoice: (body) => apiRequest('/invoices', { method: 'POST', body }),
   updateInvoiceApproval: (id, approvalStatus, notes) =>
@@ -114,12 +145,20 @@ export const procurementApi = {
       method: 'PATCH',
       body: notes ? { approvalStatus, notes } : { approvalStatus },
     }),
-  listDeliveries: (limit = 50) => apiRequest(`/deliveries?limit=${limit}`),
+  listDeliveries: (params = 50) => {
+    const qs = toQueryString(params);
+    return apiRequest(`/deliveries${qs ? `?${qs}` : ''}`);
+  },
+  getDelivery: (id) => apiRequest(`/deliveries/${id}`),
   recordDelivery: (body) => apiRequest('/deliveries', { method: 'POST', body }),
+  updateDelivery: (id, body) => apiRequest(`/deliveries/${id}`, { method: 'PATCH', body }),
 };
 
 export const documentsApi = {
-  list: (limit = 50) => apiRequest(`/documents?limit=${limit}`),
+  list: (params = 50) => {
+    const qs = toQueryString(params);
+    return apiRequest(`/documents${qs ? `?${qs}` : ''}`);
+  },
   initiateUpload: (body) => apiRequest('/documents/upload/initiate', { method: 'POST', body }),
   completeUpload: (id) => apiRequest(`/documents/${id}/upload/complete`, { method: 'POST' }),
   download: (id, fileName) => apiDownload(`/documents/${id}/download`, fileName),
@@ -159,11 +198,17 @@ export const jobsApi = {
 };
 
 export const notificationsApi = {
-  list: (limit = 50) => apiRequest(`/notifications?limit=${limit}`),
+  list: (params = 50) => {
+    const qs = toQueryString(params);
+    return apiRequest(`/notifications${qs ? `?${qs}` : ''}`);
+  },
   markRead: (id) => apiRequest(`/notifications/${id}/read`, { method: 'PATCH' }),
   markAllRead: () => apiRequest('/notifications/read-all', { method: 'POST' }),
 };
 
 export const auditApi = {
-  list: (limit = 40) => apiRequest(`/audit?limit=${limit}`),
+  list: (params = 20) => {
+    const qs = toQueryString(params);
+    return apiRequest(`/audit${qs ? `?${qs}` : ''}`);
+  },
 };

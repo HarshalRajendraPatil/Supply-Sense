@@ -8,12 +8,13 @@ import {
   OutboxEvent,
   ProcessingJob,
   Product,
+  PurchaseOrder,
   Supplier,
 } from '../../database/models/index.js';
 import { recordAuditLog } from '../../services/audit.service.js';
 import { createNotification } from '../../services/notification.service.js';
 import { isQueueConfigured } from '../../services/queue.service.js';
-import { getStorageAdapter } from '../../services/storage/storageAdapter.js';
+import { getStorageAdapter, getStorageAdapterForDriver } from '../../services/storage/storageAdapter.js';
 import { badRequest, conflict, notFound, unauthorized } from '../../utils/AppError.js';
 import {
   getSafeExtensionForMime,
@@ -34,19 +35,49 @@ export function serializeDocument(doc) {
   };
 }
 
-export async function storeSignedBinaryUpload({ documentId, token, rawBody }) {
-  const doc = await Document.findById(documentId);
+export async function verifySignedUploadRequest(req, _res, next) {
+  const doc = await Document.findById(req.params.id);
   if (!doc) throw notFound('Document not found');
-
-  const storage = getStorageAdapter();
+  if (['completed', 'rejected'].includes(doc.processingStatus)) {
+    throw conflict('Cannot overwrite binary for a finalized document', 'DOCUMENT_FINALIZED');
+  }
+  if (doc.storageDriver !== 'local') {
+    throw badRequest('Direct binary API upload is only used for local storage documents', 'UNSUPPORTED_UPLOAD_MODE');
+  }
+  const storage = getStorageAdapterForDriver('local');
   const isValid = storage.verifySignedUploadToken({
-    token,
+    token: String(req.query.token || ''),
     documentId: String(doc._id),
     organizationId: String(doc.organizationId),
     storageKey: doc.storageKey,
     mimeType: doc.mimeType,
   });
   if (!isValid) throw unauthorized('Invalid or expired upload token', 'INVALID_UPLOAD_TOKEN');
+  req.uploadDocument = doc;
+  return next();
+}
+
+export async function storeSignedBinaryUpload({ documentId, token, rawBody, preloadedDoc = null }) {
+  const doc = preloadedDoc || (await Document.findById(documentId));
+  if (!doc) throw notFound('Document not found');
+  if (['completed', 'rejected'].includes(doc.processingStatus)) {
+    throw conflict('Cannot overwrite binary for a finalized document', 'DOCUMENT_FINALIZED');
+  }
+  if (doc.storageDriver !== 'local') {
+    throw badRequest('Direct binary API upload is only used for local storage documents', 'UNSUPPORTED_UPLOAD_MODE');
+  }
+
+  const storage = getStorageAdapterForDriver('local');
+  if (!preloadedDoc) {
+    const isValid = storage.verifySignedUploadToken({
+      token,
+      documentId: String(doc._id),
+      organizationId: String(doc.organizationId),
+      storageKey: doc.storageKey,
+      mimeType: doc.mimeType,
+    });
+    if (!isValid) throw unauthorized('Invalid or expired upload token', 'INVALID_UPLOAD_TOKEN');
+  }
 
   const buffer = Buffer.isBuffer(rawBody) ? rawBody : Buffer.from(rawBody || '');
   if (buffer.length > env.maxUploadBytes) {
@@ -58,7 +89,7 @@ export async function storeSignedBinaryUpload({ documentId, token, rawBody }) {
     throw badRequest(check.reason || 'File signature validation failed', 'INVALID_FILE_SIGNATURE');
   }
 
-  const stored = await storage.putObject(doc.storageKey, buffer);
+  const stored = await storage.putObject(doc.storageKey, buffer, { contentType: doc.mimeType });
   doc.fileSize = stored.size;
   doc.fileHash = stored.sha256;
   await doc.save();
@@ -102,22 +133,18 @@ export async function initiateDocumentUpload({
     uploadedByUserId: userId,
   });
 
-  const signed = storage.createSignedUploadToken({
+  const upload = await storage.createUploadTarget({
     documentId: String(doc._id),
     organizationId: String(doc.organizationId),
     storageKey: doc.storageKey,
     mimeType: doc.mimeType,
-    ttlSeconds: 600,
+    fileSize: doc.fileSize,
+    ttlSeconds: env.S3_PRESIGN_EXPIRES_SECONDS || 600,
   });
 
   return {
     document: toPublicDoc(doc),
-    upload: {
-      method: 'PUT',
-      url: `/api/v1/documents/${doc._id}/upload/binary?token=${encodeURIComponent(signed.token)}`,
-      expiresAt: signed.expiresAt,
-      contentType: doc.mimeType,
-    },
+    upload,
   };
 }
 
@@ -133,12 +160,43 @@ export async function completeDocumentUpload({ organizationId, userId, documentI
       'DOCUMENT_FINALIZED',
     );
   }
+  if (doc.processingStatus === 'awaiting_review' && doc.uploadCompletedAt) {
+    return { document: toPublicDoc(doc), duplicate: Boolean(doc.isDuplicate), alreadyCompleted: true };
+  }
 
-  const stat = await getStorageAdapter().statObject(doc.storageKey);
+  const storage = getStorageAdapterForDriver(doc.storageDriver);
+  const stat = await storage.inspectUploadedObject(doc.storageKey, {
+    maxPeekBytes: 4096,
+    maxBytes: env.maxUploadBytes,
+  });
   if (!stat.exists) {
     throw badRequest(
       'Uploaded file not found in storage. Complete PUT upload first.',
       'UPLOAD_INCOMPLETE',
+    );
+  }
+
+  if (stat.oversized || stat.size <= 0 || stat.size > env.maxUploadBytes) {
+    await storage.deleteObject(doc.storageKey).catch(() => {});
+    doc.processingStatus = 'failed';
+    doc.lastErrorCode = 'FILE_TOO_LARGE';
+    await doc.save();
+    throw badRequest(
+      `Uploaded file exceeds allowed size limit (${env.MAX_UPLOAD_SIZE_MB} MB)`,
+      'FILE_TOO_LARGE',
+    );
+  }
+
+  // Enforce magic-byte validation even on direct presigned S3/R2/MinIO uploads
+  const signatureCheck = validateFileMagicBytes(stat.headerBytes, doc.mimeType);
+  if (!signatureCheck.valid) {
+    await storage.deleteObject(doc.storageKey).catch(() => {});
+    doc.processingStatus = 'failed';
+    doc.lastErrorCode = 'INVALID_FILE_SIGNATURE';
+    await doc.save();
+    throw badRequest(
+      signatureCheck.reason || 'File signature validation failed',
+      'INVALID_FILE_SIGNATURE',
     );
   }
 
@@ -149,6 +207,7 @@ export async function completeDocumentUpload({ organizationId, userId, documentI
   }).lean();
 
   return withTransaction(async (session) => {
+    doc.lastErrorCode = null;
     doc.fileSize = stat.size;
     doc.fileHash = stat.sha256;
     doc.uploadCompletedAt = new Date();
@@ -173,8 +232,8 @@ export async function completeDocumentUpload({ organizationId, userId, documentI
           safeMessage: existingDuplicate
             ? 'Duplicate file hash detected. Review manually before approving.'
             : isQueueConfigured()
-              ? 'File verified and queued for BullMQ verification. Automated OCR/NLP runs once Phase C Python AI services are enabled; manual review/entry is ready now.'
-              : 'File verified and stored locally. Automated OCR/NLP runs once BullMQ + Python AI services are enabled; manual review/entry is ready now.',
+              ? `File verified in ${storage.driverName === 's3' ? 'S3 object storage' : 'local storage'} and queued for BullMQ verification. Automated OCR/NLP runs once Phase C Python AI services are enabled; manual review/entry is ready now.`
+              : `File verified and stored in ${storage.driverName === 's3' ? 'S3 object storage' : 'local storage'}. Automated OCR/NLP runs once BullMQ + Python AI services are enabled; manual review/entry is ready now.`,
           requestedByUserId: userId,
         },
       ],
@@ -281,10 +340,40 @@ export async function updateDocumentExtraction({ organizationId, userId, documen
     reviewedAt: new Date(),
   };
 
+  const beforeState = {
+    supplierId: doc.supplierId ? String(doc.supplierId) : null,
+    invoiceNumber: prev.invoiceNumber || '',
+    invoiceDate: prev.invoiceDate || '',
+    paymentTerms: prev.paymentTerms || '',
+    supplierTaxId: prev.supplierTaxId || '',
+    currency: prev.currency || '',
+    lineItemCount: Array.isArray(prev.lineItems) ? prev.lineItems.length : 0,
+    notes: prev.notes || '',
+  };
+
   if (payload.markAwaitingReview !== false) {
     doc.processingStatus = 'awaiting_review';
   }
   await doc.save();
+
+  await recordAuditLog({
+    organizationId,
+    userId,
+    entityType: 'document',
+    entityId: String(doc._id),
+    action: 'document_extraction_updated',
+    beforeState,
+    afterState: {
+      supplierId: doc.supplierId ? String(doc.supplierId) : null,
+      invoiceNumber: doc.extraction?.invoiceNumber || '',
+      invoiceDate: doc.extraction?.invoiceDate || '',
+      paymentTerms: doc.extraction?.paymentTerms || '',
+      supplierTaxId: doc.extraction?.supplierTaxId || '',
+      currency: doc.extraction?.currency || '',
+      lineItemCount: Array.isArray(doc.extraction?.lineItems) ? doc.extraction.lineItems.length : 0,
+      notes: doc.extraction?.notes || '',
+    },
+  });
 
   return toPublicDoc(doc);
 }
@@ -308,6 +397,46 @@ export async function approveDocumentToInvoice({
     if (doc.processingStatus === 'rejected') {
       throw conflict('Rejected document cannot be approved', 'DOCUMENT_REJECTED');
     }
+    if (doc.processingStatus === 'uploaded' || doc.processingStatus === 'failed') {
+      throw badRequest(
+        'Document upload must be completed successfully before approval',
+        'UPLOAD_INCOMPLETE',
+      );
+    }
+
+    if (payload.extraction) {
+      const ext = payload.extraction;
+      if (ext.supplierId !== undefined) {
+        if (ext.supplierId) {
+          await findTenantEntityOrThrow(Supplier, organizationId, ext.supplierId, {
+            label: 'Supplier',
+            session,
+          });
+        }
+        doc.supplierId = ext.supplierId;
+      }
+      if (Array.isArray(ext.lineItems)) {
+        const productIds = ext.lineItems.map((l) => l.productId).filter(Boolean);
+        if (productIds.length > 0) {
+          await assertAllExistInOrg(Product, organizationId, productIds, 'product', session);
+        }
+      }
+      const prevExt = doc.extraction?.toObject?.() || {};
+      doc.extraction = {
+        ...prevExt,
+        source: 'manual',
+        ...(ext.supplierName !== undefined ? { supplierName: ext.supplierName } : {}),
+        ...(ext.invoiceNumber !== undefined ? { invoiceNumber: ext.invoiceNumber } : {}),
+        ...(ext.invoiceDate !== undefined ? { invoiceDate: ext.invoiceDate } : {}),
+        ...(ext.paymentTerms !== undefined ? { paymentTerms: ext.paymentTerms } : {}),
+        ...(ext.supplierTaxId !== undefined ? { supplierTaxId: ext.supplierTaxId } : {}),
+        ...(ext.currency !== undefined ? { currency: ext.currency } : {}),
+        ...(ext.lineItems !== undefined ? { lineItems: ext.lineItems } : {}),
+        ...(ext.notes !== undefined ? { notes: ext.notes } : {}),
+        reviewedByUserId: userId,
+        reviewedAt: new Date(),
+      };
+    }
 
     const supplierId = payload.supplierId || doc.supplierId;
     const invoiceNumber = payload.invoiceNumber || doc.extraction?.invoiceNumber;
@@ -325,6 +454,23 @@ export async function approveDocumentToInvoice({
       label: 'Supplier',
       session,
     });
+
+    let linkedPoId = null;
+    if (payload.purchaseOrderId) {
+      const po = await findTenantEntityOrThrow(
+        PurchaseOrder,
+        organizationId,
+        String(payload.purchaseOrderId),
+        { label: 'Purchase order', session },
+      );
+      if (String(po.supplierId) !== String(supplier._id)) {
+        throw badRequest(
+          'Linked purchase order belongs to a different supplier',
+          'SUPPLIER_PO_MISMATCH',
+        );
+      }
+      linkedPoId = po._id;
+    }
 
     const normalizedInvoiceNumber = normalizeDocumentIdentifier(invoiceNumber);
     const dupInvoice = await Invoice.findOne({
@@ -359,7 +505,7 @@ export async function approveDocumentToInvoice({
         {
           organizationId,
           supplierId: supplier._id,
-          purchaseOrderId: payload.purchaseOrderId || null,
+          purchaseOrderId: linkedPoId,
           documentId: doc._id,
           invoiceNumber,
           normalizedInvoiceNumber,
@@ -386,7 +532,12 @@ export async function approveDocumentToInvoice({
     await doc.save({ session });
 
     await ProcessingJob.updateMany(
-      { organizationId, entityType: 'document', entityId: doc._id },
+      {
+        organizationId,
+        entityType: 'document',
+        entityId: doc._id,
+        status: { $in: ['queued', 'running', 'awaiting_review'] },
+      },
       { $set: { status: 'completed', completedAt: new Date() } },
       { session },
     );

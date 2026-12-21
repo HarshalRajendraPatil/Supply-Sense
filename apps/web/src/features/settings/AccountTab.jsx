@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { usersApi } from '../../api/endpoints.js';
 import { useAuth } from '../../context/AuthContext.jsx';
 import { useToast } from '../../context/ToastContext.jsx';
@@ -15,9 +15,10 @@ const PREF_LABELS = [
 ];
 
 export function AccountTab() {
-  const { user, refreshMe } = useAuth();
+  const { user, refreshMe, clearSession } = useAuth();
   const toast = useToast();
-  const [submitting, setSubmitting] = useState(false);
+  const [savingProfile, setSavingProfile] = useState(false);
+  const [savingPassword, setSavingPassword] = useState(false);
   const [name, setName] = useState(user?.name || '');
   const [prefs, setPrefs] = useState({
     lowStock: true,
@@ -31,9 +32,24 @@ export function AccountTab() {
   });
   const [pwForm, setPwForm] = useState({ currentPassword: '', newPassword: '' });
 
+  useEffect(() => {
+    if (!user) return;
+    setName(user.name || '');
+    setPrefs({
+      lowStock: true,
+      priceAnomaly: true,
+      supplierRisk: true,
+      documentEvents: true,
+      recommendations: true,
+      inApp: true,
+      email: false,
+      ...(user.notificationPreferences || {}),
+    });
+  }, [user]);
+
   async function saveProfile(e) {
     e.preventDefault();
-    setSubmitting(true);
+    setSavingProfile(true);
     try {
       await usersApi.updateProfile({ name, notificationPreferences: prefs });
       await refreshMe();
@@ -41,21 +57,26 @@ export function AccountTab() {
     } catch (err) {
       toast.error(err.message);
     } finally {
-      setSubmitting(false);
+      setSavingProfile(false);
     }
   }
 
   async function handlePassword(e) {
     e.preventDefault();
-    setSubmitting(true);
+    setSavingPassword(true);
     try {
-      await usersApi.changePassword(pwForm);
-      toast.success('Password updated successfully');
+      const res = await usersApi.changePassword(pwForm);
       setPwForm({ currentPassword: '', newPassword: '' });
+      if (res?.sessionRevoked) {
+        toast.success('Password updated. Please sign in again with your new password.');
+        clearSession();
+      } else {
+        toast.success('Password updated successfully');
+      }
     } catch (err) {
       toast.error(err.message);
     } finally {
-      setSubmitting(false);
+      setSavingPassword(false);
     }
   }
 
@@ -83,7 +104,7 @@ export function AccountTab() {
               </label>
             ))}
           </fieldset>
-          <Button type="submit" loading={submitting}>Save Preferences</Button>
+          <Button type="submit" loading={savingProfile}>Save Preferences</Button>
         </form>
       </Card>
 
@@ -93,10 +114,10 @@ export function AccountTab() {
           <Field label="Current Password" htmlFor="cp-cur" required>
             <Input id="cp-cur" type="password" value={pwForm.currentPassword} onChange={(e) => setPwForm((p) => ({ ...p, currentPassword: e.target.value }))} required />
           </Field>
-          <Field label="New Password" htmlFor="cp-new" required>
+          <Field label="New Password" htmlFor="cp-new" hint="At least 8 characters with uppercase, lowercase, and a number." required>
             <Input id="cp-new" type="password" minLength={8} value={pwForm.newPassword} onChange={(e) => setPwForm((p) => ({ ...p, newPassword: e.target.value }))} required />
           </Field>
-          <Button type="submit" loading={submitting}>Update Password</Button>
+          <Button type="submit" loading={savingPassword}>Update Password</Button>
         </form>
       </Card>
     </div>

@@ -31,7 +31,9 @@ const deliverySchema = new mongoose.Schema(
     deliveryStatus: { type: String, enum: DELIVERY_STATUSES, required: true },
     receivedIntoInventory: { type: Boolean, default: false },
     notes: { type: String, default: '', maxlength: 500 },
+    revision: { type: Number, default: 1, min: 1 },
     recordedByUserId: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },
+    updatedByUserId: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },
   },
   { timestamps: true, collection: 'deliveries' },
 );

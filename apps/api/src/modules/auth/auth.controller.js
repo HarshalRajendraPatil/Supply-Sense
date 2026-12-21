@@ -2,11 +2,14 @@ import { getRefreshCookieOptions, REFRESH_COOKIE_NAME } from '../../utils/tokens
 import {
   createPasswordResetRequest,
   getCurrentSessionProfile,
+  listUserMemberships,
   loginWithPassword,
   registerOrganization,
   resetUserPassword,
+  respondToInvitation,
   revokeRefreshToken,
   rotateRefreshToken,
+  switchOrganization as switchOrgService,
 } from './auth.service.js';
 
 function requestMeta(req) {
@@ -45,7 +48,8 @@ export async function refresh(req, res) {
     return res.json(payload);
   } catch (err) {
     if (err.clearRefreshCookie) {
-      res.clearCookie(REFRESH_COOKIE_NAME, { path: '/api/v1/auth' });
+      const { maxAge: _maxAge, ...clearOpts } = getRefreshCookieOptions();
+      res.clearCookie(REFRESH_COOKIE_NAME, clearOpts);
     }
     throw err;
   }
@@ -53,7 +57,8 @@ export async function refresh(req, res) {
 
 export async function logout(req, res) {
   await revokeRefreshToken(req.cookies?.[REFRESH_COOKIE_NAME]);
-  res.clearCookie(REFRESH_COOKIE_NAME, { path: '/api/v1/auth' });
+  const { maxAge: _maxAge, ...clearOpts } = getRefreshCookieOptions();
+  res.clearCookie(REFRESH_COOKIE_NAME, clearOpts);
   return res.json({ message: 'Logged out successfully' });
 }
 
@@ -73,5 +78,39 @@ export async function forgotPassword(req, res) {
 
 export async function resetPassword(req, res) {
   const result = await resetUserPassword(req.body);
+  return res.json(result);
+}
+
+export async function listOrganizations(req, res) {
+  const memberships = await listUserMemberships(req.user.id);
+  return res.json({ items: memberships });
+}
+
+export async function switchOrganization(req, res) {
+  const { rawRefreshToken, payload } = await switchOrgService({
+    userId: req.user.id,
+    organizationId: req.body.organizationId,
+    rawRefreshToken: req.cookies?.[REFRESH_COOKIE_NAME],
+    meta: requestMeta(req),
+  });
+  res.cookie(REFRESH_COOKIE_NAME, rawRefreshToken, getRefreshCookieOptions());
+  return res.json(payload);
+}
+
+export async function acceptInvitation(req, res) {
+  const result = await respondToInvitation({
+    userId: req.user.id,
+    memberId: req.params.memberId,
+    accept: true,
+  });
+  return res.json(result);
+}
+
+export async function declineInvitation(req, res) {
+  const result = await respondToInvitation({
+    userId: req.user.id,
+    memberId: req.params.memberId,
+    accept: false,
+  });
   return res.json(result);
 }

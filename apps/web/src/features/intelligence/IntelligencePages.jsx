@@ -104,7 +104,7 @@ export function ForecastingPage() {
         <DataTable
           caption="Demand forecasts"
           columns={[
-            { key: 'sku', label: 'SKU', render: (r) => r.productId?.sku || '—' },
+            { key: 'sku', label: 'SKU', sortValue: (r) => r.productId?.sku || '', render: (r) => r.productId?.sku || '—' },
             { key: 'horizonDays', label: 'Horizon', align: 'right', render: (r) => `${r.horizonDays}d` },
             { key: 'lowerBound', label: 'P10', align: 'right' },
             { key: 'predictedQuantity', label: 'P50', align: 'right' },
@@ -192,15 +192,16 @@ export function PriceIntelligencePage() {
         <DataTable
           caption="Detected price anomalies"
           columns={[
-            { key: 'product', label: 'SKU', render: (r) => r.product?.sku || '—' },
-            { key: 'supplier', label: 'Supplier', render: (r) => r.supplier?.name || '—' },
-            { key: 'observed', label: 'Observed', align: 'right', render: (r) => formatCurrency(r.observedPriceMinor, r.currency) },
-            { key: 'score', label: 'Score', align: 'right', render: (r) => r.anomalyScore?.toFixed(2) },
+            { key: 'product', label: 'SKU', sortValue: (r) => r.product?.sku || '', render: (r) => r.product?.sku || '—' },
+            { key: 'supplier', label: 'Supplier', sortValue: (r) => r.supplier?.name || '', render: (r) => r.supplier?.name || '—' },
+            { key: 'observed', label: 'Observed', align: 'right', sortValue: (r) => r.observedPriceMinor ?? 0, render: (r) => formatCurrency(r.observedPriceMinor, r.currency) },
+            { key: 'score', label: 'Score', align: 'right', sortValue: (r) => r.anomalyScore ?? 0, render: (r) => (r.anomalyScore == null ? '—' : r.anomalyScore.toFixed(2)) },
             { key: 'reviewStatus', label: 'Status', render: (r) => <StatusBadge status={r.reviewStatus} /> },
             {
               key: 'actions',
               label: 'Review',
               align: 'right',
+              sortable: false,
               render: (r) =>
                 can(PERMISSIONS.ANOMALIES_REVIEW) ? (
                   <div className="inline-flex flex-wrap justify-end gap-1.5">
@@ -257,7 +258,7 @@ export function SimulationsPage() {
         policyName: form.policyName,
         startDate: form.startDate,
         endDate: form.endDate,
-        randomSeed: Number(form.randomSeed || 42),
+        randomSeed: form.randomSeed === '' ? 42 : Number(form.randomSeed),
       });
       toast.info(`${res.message} Open Jobs to watch progress live.`);
       setModalOpen(false);
@@ -297,7 +298,7 @@ export function SimulationsPage() {
         caption="Policy simulation runs"
         columns={[
           { key: 'policyName', label: 'Policy' },
-          { key: 'range', label: 'Window', render: (r) => `${formatDate(r.startDate, organization?.timezone)} – ${formatDate(r.endDate, organization?.timezone)}` },
+          { key: 'range', label: 'Window', sortValue: (r) => r.startDate || '', render: (r) => `${formatDate(r.startDate, organization?.timezone)} – ${formatDate(r.endDate, organization?.timezone)}` },
           { key: 'randomSeed', label: 'Seed', align: 'right' },
           { key: 'status', label: 'Status', render: (r) => <StatusBadge status={r.status} /> },
         ]}

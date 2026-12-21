@@ -19,8 +19,12 @@ export async function buildDashboardSummary(organizationId) {
   const orgId = new mongoose.Types.ObjectId(organizationId);
   const sixMonthsAgo = addDaysUtc(new Date(), -180);
 
+  const org = await Organization.findById(orgId)
+    .select('name defaultCurrency isDemoSynthetic settings')
+    .lean();
+  const defaultCurrency = org?.defaultCurrency || 'INR';
+
   const [
-    org,
     totalProducts,
     totalSuppliers,
     pendingRecommendations,
@@ -33,7 +37,6 @@ export async function buildDashboardSummary(organizationId) {
     salesByWeek,
     recentActivity,
   ] = await Promise.all([
-    Organization.findById(orgId).select('name defaultCurrency isDemoSynthetic settings').lean(),
     Product.countDocuments({ organizationId: orgId, status: 'active' }),
     Supplier.countDocuments({ organizationId: orgId, status: { $ne: 'archived' } }),
     ProcurementRecommendation.countDocuments({
@@ -46,25 +49,27 @@ export async function buildDashboardSummary(organizationId) {
     }),
     ProcessingJob.countDocuments({ organizationId: orgId, status: 'failed' }),
     InventoryBalance.find({ organizationId: orgId })
-      .populate('productId', 'sku canonicalName category standardCostMinor defaultReorderPoint defaultSafetyStock defaultMaxStock status')
+      .populate('productId', 'sku canonicalName category standardCostMinor currency defaultReorderPoint defaultSafetyStock defaultMaxStock status')
       .populate('warehouseId', 'name code')
       .lean(),
     getIncomingStockMap(organizationId),
     SupplierMetric.find({ organizationId: orgId, period: 'all_time' })
       .populate('supplierId', 'name code')
       .sort({ deliveredOrders: -1 })
-      .limit(8)
       .lean(),
     PurchaseOrder.aggregate([
       { $match: { organizationId: orgId, status: { $ne: 'cancelled' }, orderDate: { $gte: sixMonthsAgo } } },
       {
         $group: {
-          _id: { $dateToString: { format: '%Y-%m', date: '$orderDate' } },
+          _id: {
+            month: { $dateToString: { format: '%Y-%m', date: '$orderDate' } },
+            currency: { $ifNull: ['$currency', defaultCurrency] },
+          },
           totalMinor: { $sum: '$totalAmountMinor' },
           orderCount: { $sum: 1 },
         },
       },
-      { $sort: { _id: 1 } },
+      { $sort: { '_id.month': 1, '_id.currency': 1 } },
     ]),
     SalesHistory.aggregate([
       { $match: { organizationId: orgId, date: { $gte: addDaysUtc(new Date(), -84) } } },
@@ -81,8 +86,12 @@ export async function buildDashboardSummary(organizationId) {
   const enriched = enrichBalances(
     balances.filter((b) => b.productId && b.productId.status !== 'archived'),
     incomingMap,
+    defaultCurrency,
   );
-  const lowStockItems = enriched.filter((i) => ['out_of_stock', 'critical', 'low'].includes(i.stockStatus));
+  const severityRank = { out_of_stock: 0, critical: 1, low: 2 };
+  const lowStockItems = enriched
+    .filter((i) => ['out_of_stock', 'critical', 'low'].includes(i.stockStatus))
+    .sort((a, b) => (severityRank[a.stockStatus] ?? 9) - (severityRank[b.stockStatus] ?? 9) || a.inventoryPosition - b.inventoryPosition);
 
   const categoryTotals = new Map();
   for (const item of enriched) {
@@ -90,13 +99,37 @@ export async function buildDashboardSummary(organizationId) {
     categoryTotals.set(cat, (categoryTotals.get(cat) || 0) + item.onHandQuantity);
   }
 
+  const inventoryValueByCurrency = {};
+  for (const item of enriched) {
+    const cur = item.currency || item.product?.currency || defaultCurrency;
+    inventoryValueByCurrency[cur] = (inventoryValueByCurrency[cur] || 0) + (item.estimatedValueMinor || 0);
+  }
+  const inventoryCurrencies = Object.keys(inventoryValueByCurrency);
+  const spendCurrencies = [...new Set(spendByMonth.map((m) => m._id.currency))];
+  const spendForDefault = spendByMonth.filter((m) => m._id.currency === defaultCurrency);
+  const spendFallback =
+    spendForDefault.length > 0 || spendCurrencies.length === 0
+      ? spendForDefault
+      : spendByMonth.filter((m) => m._id.currency === spendCurrencies[0]);
+  const spendChartCurrency =
+    spendForDefault.length > 0 || spendCurrencies.length === 0
+      ? defaultCurrency
+      : spendCurrencies[0];
+
   return {
-    currency: org?.defaultCurrency || 'INR',
+    currency: defaultCurrency,
+    spendCurrency: spendChartCurrency,
+    hasMixedCurrencies:
+      inventoryCurrencies.length > 1 ||
+      spendCurrencies.length > 1 ||
+      (inventoryCurrencies.length === 1 && inventoryCurrencies[0] !== defaultCurrency) ||
+      (spendCurrencies.length === 1 && spendCurrencies[0] !== defaultCurrency),
+    inventoryValueByCurrency,
     isDemoSynthetic: Boolean(org?.isDemoSynthetic),
     summary: {
       totalProducts,
       totalSuppliers,
-      totalInventoryValueMinor: enriched.reduce((sum, item) => sum + (item.estimatedValueMinor || 0), 0),
+      totalInventoryValueMinor: inventoryValueByCurrency[defaultCurrency] || 0,
       lowStockCount: lowStockItems.length,
       pendingRecommendations,
       activeAnomalies,
@@ -109,6 +142,7 @@ export async function buildDashboardSummary(organizationId) {
         .slice(0, 6),
       supplierDeliveryPerformance: supplierMetrics
         .filter((m) => m.supplierId)
+        .slice(0, 8)
         .map((m) => ({
           supplierId: String(m.supplierId._id),
           name: m.supplierId.name,
@@ -117,8 +151,15 @@ export async function buildDashboardSummary(organizationId) {
           lateOrders: m.lateOrders,
           onTimePercent: m.onTimeRate !== null ? Math.round(m.onTimeRate * 100) : null,
         })),
-      purchasingExpenditure: spendByMonth.map((m) => ({
-        month: m._id,
+      purchasingExpenditure: spendFallback.map((m) => ({
+        month: m._id.month,
+        currency: m._id.currency,
+        totalMinor: m.totalMinor,
+        orderCount: m.orderCount,
+      })),
+      purchasingExpenditureByCurrency: spendByMonth.map((m) => ({
+        month: m._id.month,
+        currency: m._id.currency,
         totalMinor: m.totalMinor,
         orderCount: m.orderCount,
       })),

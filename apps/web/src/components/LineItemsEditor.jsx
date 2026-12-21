@@ -98,7 +98,9 @@ export function LineItemsEditor({
       nextPatch.description = prod?.canonicalName || '';
     }
     if ((row.unitPriceMajor === '' || row.unitPriceMajor == null) && prod?.standardCostMinor != null) {
-      nextPatch.unitPriceMajor = String(fromMinorUnits(prod.standardCostMinor, currency));
+      if (!prod.currency || prod.currency === currency) {
+        nextPatch.unitPriceMajor = String(fromMinorUnits(prod.standardCostMinor, currency));
+      }
     }
     updateRow(index, nextPatch);
   }
@@ -193,6 +195,17 @@ export function LineItemsEditor({
                 )}
               </div>
 
+              {(() => {
+                const selectedProd = products.find((p) => p.id === row.productId);
+                if (selectedProd?.currency && selectedProd.currency !== currency) {
+                  return (
+                    <p className="text-xs m-0" style={{ color: 'var(--warning-text)' }}>
+                      Note: {selectedProd.sku} standard cost is in {selectedProd.currency}; enter unit price in {currency}.
+                    </p>
+                  );
+                }
+                return null;
+              })()}
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
                 <Field label="Quantity" htmlFor={`${idPrefix}-qty-${index}`} required>
                   <Input
@@ -209,7 +222,7 @@ export function LineItemsEditor({
                   <Input
                     id={`${idPrefix}-price-${index}`}
                     type="number"
-                    step="0.01"
+                    step={currency === 'JPY' ? '1' : '0.01'}
                     min="0"
                     value={row.unitPriceMajor}
                     onChange={(e) => updateRow(index, { unitPriceMajor: e.target.value })}

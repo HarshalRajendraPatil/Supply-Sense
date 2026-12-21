@@ -95,7 +95,7 @@ export function createOutboxDispatcher({
 
       const publishedAt = nowFn();
       await OutboxEvent.updateOne(
-        { _id: event._id },
+        { _id: event._id, lockedBy: workerId },
         {
           $set: {
             status: 'published',
@@ -109,7 +109,7 @@ export function createOutboxDispatcher({
 
       if (processingJobId && ProcessingJob) {
         await ProcessingJob.updateOne(
-          { _id: processingJobId, organizationId: event.organizationId },
+          { _id: processingJobId, organizationId: event.organizationId, status: { $nin: ['completed', 'cancelled'] } },
           {
             $set: {
               bullmqQueue: enqueued.queueName,
@@ -136,7 +136,7 @@ export function createOutboxDispatcher({
 
       if (isDeadLetter) {
         await OutboxEvent.updateOne(
-          { _id: event._id },
+          { _id: event._id, lockedBy: workerId },
           {
             $set: {
               status: 'dead_letter',
@@ -148,7 +148,7 @@ export function createOutboxDispatcher({
         );
         if (processingJobId && ProcessingJob) {
           await ProcessingJob.updateOne(
-            { _id: processingJobId, organizationId: event.organizationId },
+            { _id: processingJobId, organizationId: event.organizationId, status: { $nin: ['completed', 'cancelled'] } },
             {
               $set: {
                 status: 'failed',
@@ -165,7 +165,7 @@ export function createOutboxDispatcher({
               _id: processingJobId,
               organizationId: event.organizationId,
             });
-            if (failedDoc) {
+            if (failedDoc && failedDoc.status === 'failed') {
               await onJobUpdate(event.organizationId, failedDoc).catch(() => {});
             }
           }
@@ -179,7 +179,7 @@ export function createOutboxDispatcher({
 
       const nextAttemptAt = new Date(nowFn().getTime() + computeBackoffMs(event.attemptCount));
       await OutboxEvent.updateOne(
-        { _id: event._id },
+        { _id: event._id, lockedBy: workerId },
         {
           $set: {
             status: 'pending',

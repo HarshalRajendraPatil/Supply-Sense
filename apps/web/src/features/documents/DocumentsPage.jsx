@@ -1,9 +1,10 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Download, Eye, FileEdit, Upload } from 'lucide-react';
 import { DOCUMENT_TYPES, PERMISSIONS } from '@supplysense/contracts';
-import { documentsApi, productsApi, suppliersApi } from '../../api/endpoints.js';
+import { documentsApi, procurementApi, productsApi, suppliersApi } from '../../api/endpoints.js';
 import { useAuth } from '../../context/AuthContext.jsx';
 import { useToast } from '../../context/ToastContext.jsx';
+import { useDebounce } from '../../hooks/useDebounce.js';
 import { useDocumentTitle } from '../../hooks/useDocumentTitle.js';
 import { formatDateTime, formatFileSize, humanizeLabel } from '../../utils/format.js';
 import {
@@ -19,16 +20,42 @@ import {
 } from '../../components/ui/index.js';
 import { DocumentReviewModal } from './DocumentReviewModal.jsx';
 
+const EMPTY_PAG = { page: 1, limit: 10, total: 0, totalPages: 1, hasNextPage: false, hasPreviousPage: false };
+
+const EXT_TO_MIME = {
+  pdf: 'application/pdf',
+  png: 'image/png',
+  jpg: 'image/jpeg',
+  jpeg: 'image/jpeg',
+  csv: 'text/csv',
+  xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+};
+
+function resolveUploadMimeType(file) {
+  if (file?.type) return file.type;
+  const ext = String(file?.name || '').split('.').pop()?.toLowerCase() || '';
+  return EXT_TO_MIME[ext] || '';
+}
+
 export function DocumentsPage() {
   useDocumentTitle('Documents');
   const { organization, can } = useAuth();
   const toast = useToast();
   const [docs, setDocs] = useState([]);
+  const [pagination, setPagination] = useState(EMPTY_PAG);
+  const [search, setSearch] = useState('');
+  const debouncedSearch = useDebounce(search, 250);
+  const [sortBy, setSortBy] = useState('createdAt');
+  const [sortOrder, setSortOrder] = useState('desc');
+  const [page, setPage] = useState(1);
+  const [limit, setLimit] = useState(10);
   const [suppliers, setSuppliers] = useState([]);
   const [products, setProducts] = useState([]);
+  const [purchaseOrders, setPurchaseOrders] = useState([]);
   const [uploadOpen, setUploadOpen] = useState(false);
   const [reviewDoc, setReviewDoc] = useState(null);
   const [submitting, setSubmitting] = useState(false);
+  const docsReqRef = useRef(0);
 
   const [uploadForm, setUploadForm] = useState({
     documentType: 'invoice',
@@ -36,20 +63,43 @@ export function DocumentsPage() {
     file: null,
   });
 
-  const loadDocs = useCallback(async () => {
+  const loadRefs = useCallback(async () => {
     try {
-      const [dRes, sRes, pRes] = await Promise.all([
-        documentsApi.list(50),
+      const [sRes, pRes, poRes] = await Promise.all([
         suppliersApi.list({ limit: 100 }),
         productsApi.list({ limit: 100 }),
+        procurementApi.listPurchaseOrders({ limit: 100 }),
       ]);
-      setDocs(dRes.items || []);
       setSuppliers(sRes.items || []);
       setProducts(pRes.items || []);
+      setPurchaseOrders(poRes.items || []);
     } catch (err) {
       toast.error(err.message);
     }
   }, [toast]);
+
+  const loadDocs = useCallback(async () => {
+    const reqId = ++docsReqRef.current;
+    try {
+      const dRes = await documentsApi.list({
+        page,
+        limit,
+        sortBy,
+        sortOrder,
+        ...(debouncedSearch ? { search: debouncedSearch } : {}),
+      });
+      if (reqId !== docsReqRef.current) return;
+      setDocs(dRes.items || []);
+      if (dRes.pagination) setPagination(dRes.pagination);
+    } catch (err) {
+      if (reqId !== docsReqRef.current) return;
+      toast.error(err.message);
+    }
+  }, [page, limit, sortBy, sortOrder, debouncedSearch, toast]);
+
+  useEffect(() => {
+    loadRefs();
+  }, [loadRefs]);
 
   useEffect(() => {
     loadDocs();
@@ -61,24 +111,36 @@ export function DocumentsPage() {
     if (!file) return;
     setSubmitting(true);
     try {
+      const mimeType = resolveUploadMimeType(file);
+      if (!mimeType) {
+        throw new Error('Unsupported or unrecognized file type. Please upload PDF, PNG, JPEG, CSV, or XLSX.');
+      }
       // Step 1: Initiate signed upload record
       const init = await documentsApi.initiateUpload({
         documentType: uploadForm.documentType,
         originalFileName: file.name,
-        mimeType: file.type || 'application/pdf',
+        mimeType,
         fileSize: file.size,
         supplierId: uploadForm.supplierId || null,
       });
 
-      // Step 2: Upload raw binary to signed local storage URL
+      // Step 2: Upload raw binary to signed target (local HMAC API URL or direct S3/R2/MinIO presigned PUT)
+      const isExternalPresign = init.upload.mode === 'presigned_s3';
       const putRes = await fetch(init.upload.url, {
-        method: 'PUT',
+        method: init.upload.method || 'PUT',
+        credentials: isExternalPresign ? 'omit' : 'same-origin',
         headers: { 'Content-Type': init.upload.contentType },
         body: file,
       });
       if (!putRes.ok) {
         const errPayload = await putRes.json().catch(() => null);
-        throw new Error(errPayload?.error?.message || 'Binary upload failed');
+        const xmlText = !errPayload ? await putRes.text().catch(() => '') : '';
+        const xmlMsg = xmlText.match(/<Message>([^<]+)<\/Message>/i)?.[1];
+        throw new Error(
+          errPayload?.error?.message ||
+            xmlMsg ||
+            `Binary upload failed (${putRes.status})`,
+        );
       }
 
       // Step 3: Complete & run SHA-256 duplicate hash check
@@ -102,7 +164,7 @@ export function DocumentsPage() {
     <div>
       <PageHeader
         title="Document Management"
-        subtitle="Local signed storage adapter with SHA-256 duplicate checks and manual review/approval. Automated OCR/NLP unlocks in the Python AI phase."
+        subtitle="Signed object storage (Local / S3-compatible R2 / MinIO) with SHA-256 duplicate checks and manual review/approval. Automated OCR/NLP unlocks in Phase C Python AI."
         actions={
           can(PERMISSIONS.DOCUMENTS_WRITE) && (
             <Button onClick={() => setUploadOpen(true)}>
@@ -115,6 +177,26 @@ export function DocumentsPage() {
 
       <DataTable
         caption="Uploaded procurement documents"
+        serverMode
+        searchPlaceholder="Search file name, type, supplier, or invoice #..."
+        searchValue={search}
+        onSearchChange={(val) => {
+          setSearch(val);
+          setPage(1);
+        }}
+        sortBy={sortBy}
+        sortOrder={sortOrder}
+        onSortChange={(nextKey, nextOrder) => {
+          setSortBy(nextKey || 'createdAt');
+          setSortOrder(nextOrder || 'desc');
+          setPage(1);
+        }}
+        pagination={pagination}
+        onPageChange={setPage}
+        onPageSizeChange={(nextLimit) => {
+          setLimit(nextLimit);
+          setPage(1);
+        }}
         columns={[
           {
             key: 'originalFileName',
@@ -122,19 +204,21 @@ export function DocumentsPage() {
             render: (r) => (
               <div className="flex items-center gap-2 flex-wrap">
                 <span className="font-medium">{r.originalFileName}</span>
+                {r.storageDriver === 's3' && <Badge tone="info" showIcon={false}>S3</Badge>}
                 {r.isDuplicate && <Badge tone="warning">Duplicate Hash</Badge>}
               </div>
             ),
           },
           { key: 'documentType', label: 'Type', render: (r) => humanizeLabel(r.documentType) },
-          { key: 'supplier', label: 'Supplier', render: (r) => r.supplier?.name || '—' },
+          { key: 'supplier', label: 'Supplier', sortable: false, render: (r) => r.supplier?.name || '—' },
           { key: 'fileSize', label: 'Size', align: 'right', render: (r) => <span className="whitespace-nowrap">{formatFileSize(r.fileSize)}</span> },
           { key: 'processingStatus', label: 'Status', render: (r) => <StatusBadge status={r.processingStatus} /> },
-          { key: 'createdAt', label: 'Uploaded', render: (r) => formatDateTime(r.createdAt, organization?.timezone) },
+          { key: 'createdAt', label: 'Uploaded', render: (r) => <span className="whitespace-nowrap">{formatDateTime(r.createdAt, organization?.timezone)}</span> },
           {
             key: 'actions',
             label: 'Actions',
             align: 'right',
+            sortable: false,
             render: (r) => (
               <div className="inline-flex items-center gap-1.5">
                 <Button
@@ -145,7 +229,7 @@ export function DocumentsPage() {
                 >
                   <Download className="h-3.5 w-3.5" aria-hidden="true" />
                 </Button>
-                {!['completed', 'rejected'].includes(r.processingStatus) && can(PERMISSIONS.DOCUMENTS_WRITE) ? (
+                {['awaiting_review', 'queued', 'processing'].includes(r.processingStatus) && can(PERMISSIONS.DOCUMENTS_WRITE) ? (
                   <Button size="sm" variant="secondary" onClick={() => setReviewDoc(r)}>
                     <FileEdit className="h-3.5 w-3.5" aria-hidden="true" />
                     Review
@@ -198,6 +282,7 @@ export function DocumentsPage() {
         doc={reviewDoc}
         suppliers={suppliers}
         products={products}
+        purchaseOrders={purchaseOrders}
         defaultCurrency={organization?.defaultCurrency || 'INR'}
         canApprove={can(PERMISSIONS.DOCUMENTS_APPROVE)}
         readOnly={!can(PERMISSIONS.DOCUMENTS_WRITE)}

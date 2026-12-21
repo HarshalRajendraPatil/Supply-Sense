@@ -9,6 +9,18 @@ import { badRequest } from '../utils/AppError.js';
  * @param {string} mimeType
  * @returns {Promise<Array<Record<string, string>>>}
  */
+function extractCellScalar(raw) {
+  if (raw === null || raw === undefined) return '';
+  if (raw instanceof Date) return raw.toISOString().slice(0, 10);
+  if (typeof raw === 'object') {
+    if ('result' in raw) return extractCellScalar(raw.result);
+    if (Array.isArray(raw.richText)) return raw.richText.map((part) => part?.text || '').join('');
+    if ('text' in raw && raw.text !== undefined) return extractCellScalar(raw.text);
+    if ('error' in raw) return '';
+  }
+  return String(raw).trim();
+}
+
 export async function parseTabularBuffer(buffer, originalFileName = '', mimeType = '') {
   const lowerName = String(originalFileName).toLowerCase();
   const isXlsx =
@@ -17,19 +29,25 @@ export async function parseTabularBuffer(buffer, originalFileName = '', mimeType
 
   if (isXlsx) {
     const workbook = new ExcelJS.Workbook();
-    await workbook.xlsx.load(buffer);
+    try {
+      await workbook.xlsx.load(buffer);
+    } catch (err) {
+      throw badRequest(`Unable to parse XLSX file: ${err.message}`, 'INVALID_XLSX');
+    }
     const worksheet = workbook.worksheets[0];
     if (!worksheet) {
       throw badRequest('XLSX file contains no worksheets', 'EMPTY_WORKBOOK');
     }
 
-    const headers = [];
+    let headers = null;
     const rows = [];
-    worksheet.eachRow({ includeEmpty: false }, (row, rowNumber) => {
-      if (rowNumber === 1) {
+    worksheet.eachRow({ includeEmpty: false }, (row) => {
+      if (!headers) {
+        const candidate = [];
         row.eachCell({ includeEmpty: true }, (cell, colNumber) => {
-          headers[colNumber] = String(cell.value ?? '').trim().toLowerCase();
+          candidate[colNumber] = extractCellScalar(cell.value).toLowerCase();
         });
+        if (candidate.some(Boolean)) headers = candidate;
         return;
       }
       const record = {};
@@ -37,12 +55,7 @@ export async function parseTabularBuffer(buffer, originalFileName = '', mimeType
       row.eachCell({ includeEmpty: true }, (cell, colNumber) => {
         const key = headers[colNumber];
         if (!key) return;
-        const val = cell.value && typeof cell.value === 'object' && 'result' in cell.value
-          ? cell.value.result
-          : cell.value instanceof Date
-            ? cell.value.toISOString().slice(0, 10)
-            : cell.value;
-        const str = String(val ?? '').trim();
+        const str = extractCellScalar(cell.value);
         if (str !== '') hasValue = true;
         record[key] = str;
       });

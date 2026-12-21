@@ -14,6 +14,7 @@ test('escapeHtml neutralizes HTML/XSS characters and resolveEmailDriver detects 
   assert.equal(resolveEmailDriver({ SMTP_HOST: 'smtp.mailtrap.io' }), 'smtp');
   assert.equal(resolveEmailDriver({ EMAIL_DRIVER: 'console', SMTP_HOST: 'smtp.mailtrap.io' }), 'console');
   assert.equal(resolveEmailDriver({ EMAIL_DRIVER: 'smtp' }), 'smtp');
+  assert.throws(() => resolveEmailDriver({ NODE_ENV: 'production' }), /SMTP_HOST/);
 });
 
 test('renders password_reset, org_invite, and alert templates safely (text + HTML)', () => {

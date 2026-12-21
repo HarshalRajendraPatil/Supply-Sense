@@ -40,7 +40,16 @@ export function MergeProductsModal({ open, onClose, products, onSuccess }) {
           Moves all supplier offers and warehouse stock balances from the duplicate SKU into the target SKU, archives the duplicate, and records the action in the audit log inside one MongoDB transaction.
         </p>
         <Field label="Duplicate SKU to Merge & Archive (Source)" htmlFor="mg-src" required>
-          <Select id="mg-src" value={sourceProductId} onChange={(e) => setSourceProductId(e.target.value)} required>
+          <Select
+            id="mg-src"
+            value={sourceProductId}
+            onChange={(e) => {
+              const nextSrc = e.target.value;
+              setSourceProductId(nextSrc);
+              if (nextSrc === targetProductId) setTargetProductId('');
+            }}
+            required
+          >
             <option value="">Select source product...</option>
             {activeProducts.map((p) => (
               <option key={p.id} value={p.id}>{p.sku} — {p.canonicalName}</option>

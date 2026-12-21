@@ -59,8 +59,8 @@ export function MembersTab({ members, onChanged }) {
       <DataTable
         caption="Organization members and RBAC roles"
         columns={[
-          { key: 'name', label: 'Name', render: (r) => r.user?.name || '—' },
-          { key: 'email', label: 'Email', render: (r) => r.user?.email || '—' },
+          { key: 'name', label: 'Name', sortValue: (r) => r.user?.name || '', render: (r) => r.user?.name || '—' },
+          { key: 'email', label: 'Email', sortValue: (r) => r.user?.email || '', render: (r) => r.user?.email || '—' },
           {
             key: 'role',
             label: 'Role',
@@ -92,7 +92,9 @@ export function MembersTab({ members, onChanged }) {
                   onChange={(e) => updateMember(r.id, { status: e.target.value })}
                   className="min-h-[32px] py-1 text-xs"
                 >
-                  {MEMBER_STATUSES.map((st) => <option key={st} value={st}>{humanizeLabel(st)}</option>)}
+                  {MEMBER_STATUSES.filter((st) => st !== 'invited' || r.status === 'invited').map((st) => (
+                    <option key={st} value={st}>{humanizeLabel(st)}</option>
+                  ))}
                 </Select>
               );
             },

@@ -25,9 +25,18 @@ export async function recomputeSupplierMetrics(organizationId, supplierId, sessi
   const totalOrders = orders.length;
   const cancelledOrders = orders.filter((o) => o.status === 'cancelled').length;
   const activeDeliveries = deliveries.filter((d) => d.deliveryStatus !== 'cancelled');
-  const deliveredOrders = activeDeliveries.length;
-  const lateOrders = activeDeliveries.filter((d) => d.isLate).length;
-  const qualityIssueCount = activeDeliveries.reduce(
+  const uniqueDeliveredByPo = new Map();
+  for (const d of activeDeliveries) {
+    const key = String(d.purchaseOrderId);
+    const existing = uniqueDeliveredByPo.get(key);
+    if (!existing || new Date(d.actualDeliveryDate).getTime() >= new Date(existing.actualDeliveryDate).getTime()) {
+      uniqueDeliveredByPo.set(key, d);
+    }
+  }
+  const uniqueDeliveries = [...uniqueDeliveredByPo.values()];
+  const deliveredOrders = uniqueDeliveries.length;
+  const lateOrders = uniqueDeliveries.filter((d) => d.isLate).length;
+  const qualityIssueCount = uniqueDeliveries.reduce(
     (sum, d) => sum + d.deliveredItems.filter((item) => item.qualityIssue).length,
     0,
   );
@@ -35,14 +44,14 @@ export async function recomputeSupplierMetrics(organizationId, supplierId, sessi
   const averageDelayDays =
     deliveredOrders > 0
       ? Number(
-          (activeDeliveries.reduce((sum, d) => sum + (d.delayDays || 0), 0) / deliveredOrders).toFixed(2),
+          (uniqueDeliveries.reduce((sum, d) => sum + (d.delayDays || 0), 0) / deliveredOrders).toFixed(2),
         )
       : 0;
 
   const poMap = new Map(orders.map((o) => [String(o._id), o]));
   let totalLeadTime = 0;
   let leadTimeSamples = 0;
-  for (const d of activeDeliveries) {
+  for (const d of uniqueDeliveries) {
     const po = poMap.get(String(d.purchaseOrderId));
     if (po?.orderDate) {
       totalLeadTime += Math.max(0, daysBetweenUtc(po.orderDate, d.actualDeliveryDate));

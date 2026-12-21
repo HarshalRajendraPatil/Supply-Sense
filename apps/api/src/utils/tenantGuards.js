@@ -53,14 +53,16 @@ export async function findTenantEntityOrThrow(
  * @param {Array<string>} ids
  * @param {string} [label='record']
  */
-export async function assertAllExistInOrg(Model, organizationId, ids, label = 'record') {
+export async function assertAllExistInOrg(Model, organizationId, ids, label = 'record', session = null) {
   const uniqueIds = [...new Set(ids.filter(Boolean).map(String))];
   if (uniqueIds.length === 0) return;
   for (const id of uniqueIds) assertObjectId(id, label);
-  const count = await Model.countDocuments({
+  const query = Model.countDocuments({
     _id: { $in: uniqueIds },
     organizationId,
   });
+  if (session) query.session(session);
+  const count = await query;
   if (count !== uniqueIds.length) {
     throw badRequest(`One or more ${label} references do not belong to your organization`);
   }

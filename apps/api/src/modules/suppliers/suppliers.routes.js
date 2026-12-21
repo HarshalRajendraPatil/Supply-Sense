@@ -48,7 +48,7 @@ router.get(
       filter.$or = [{ name: rx }, { code: rx }, { contactName: rx }, { email: rx }];
     }
 
-    const sort = resolveSort(sortBy, sortOrder, ['name', 'code', 'quotedLeadTimeDays', 'createdAt'], {
+    const sort = resolveSort(sortBy, sortOrder, ['name', 'code', 'quotedLeadTimeDays', 'status', 'createdAt'], {
       name: 1,
     });
 
@@ -215,7 +215,21 @@ router.patch(
     });
     if (!supplier) throw notFound('Supplier not found');
 
-    const beforeState = { name: supplier.name, status: supplier.status };
+    const pickSupplierAudit = (s) => ({
+      name: s.name,
+      code: s.code,
+      taxId: s.taxId,
+      contactName: s.contactName,
+      email: s.email,
+      phone: s.phone,
+      address: s.address,
+      paymentTerms: s.paymentTerms,
+      defaultCurrency: s.defaultCurrency,
+      quotedLeadTimeDays: s.quotedLeadTimeDays,
+      status: s.status,
+      notes: s.notes,
+    });
+    const beforeState = pickSupplierAudit(supplier);
     Object.assign(supplier, req.body);
     await supplier.save();
 
@@ -226,7 +240,7 @@ router.patch(
       entityId: String(supplier._id),
       action: 'supplier_updated',
       beforeState,
-      afterState: { name: supplier.name, status: supplier.status },
+      afterState: pickSupplierAudit(supplier),
       correlationId: req.correlationId,
     });
 

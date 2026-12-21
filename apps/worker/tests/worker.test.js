@@ -403,3 +403,61 @@ test('notifications processor sends transactional emails and respects alert opt-
   assert.equal(sentEmails[2].to, 'yes@org.test');
   assert.equal(sentEmails[2].data.actionUrl, 'http://localhost:5173/inventory?sku=SEN-01');
 });
+
+test('document processor picks adapter via getStorageForDriver (supports mixed local + s3 docs)', async () => {
+  const usedDrivers = [];
+  const makeDoc = (id, storageDriver, storageKey) => ({
+    _id: id,
+    organizationId: 'org-1',
+    storageDriver,
+    storageKey,
+    processingStatus: 'uploaded',
+    async save() { this._saved = true; },
+  });
+  const docs = {
+    'doc-s3': makeDoc('doc-s3', 's3', 'org-1/s3-bill.pdf'),
+    'doc-local': makeDoc('doc-local', 'local', 'org-1/local-bill.pdf'),
+  };
+
+  const registry = buildProcessorRegistry({
+    models: {
+      Document: {
+        findOne: (f) => {
+          if (f.fileHash) return { lean: async () => null };
+          return Promise.resolve(docs[f._id] || null);
+        },
+      },
+      Supplier: {},
+      Organization: {},
+    },
+    services: {
+      createNotification: async () => ({}),
+      generateRuleBasedRecommendations: async () => [],
+      recomputeSupplierMetrics: async () => ({}),
+    },
+    storage: {},
+    getStorageForDriver: (driver) => ({
+      async statObject(key) {
+        usedDrivers.push({ driver, key });
+        return { exists: true, size: 512, sha256: `hash-${driver}` };
+      },
+    }),
+  });
+
+  const noop = async () => {};
+  await registry[QUEUES.DOCUMENT_PROCESSING]({
+    data: { organizationId: 'org-1', documentId: 'doc-s3' },
+    reportProgress: noop,
+  });
+  await registry[QUEUES.DOCUMENT_PROCESSING]({
+    data: { organizationId: 'org-1', documentId: 'doc-local' },
+    reportProgress: noop,
+  });
+
+  assert.deepEqual(usedDrivers, [
+    { driver: 's3', key: 'org-1/s3-bill.pdf' },
+    { driver: 'local', key: 'org-1/local-bill.pdf' },
+  ]);
+  assert.equal(docs['doc-s3'].fileHash, 'hash-s3');
+  assert.equal(docs['doc-local'].fileHash, 'hash-local');
+});

@@ -4,33 +4,33 @@ import { auditApi, orgApi, warehousesApi } from '../../api/endpoints.js';
 import { useAuth } from '../../context/AuthContext.jsx';
 import { useToast } from '../../context/ToastContext.jsx';
 import { useDocumentTitle } from '../../hooks/useDocumentTitle.js';
-import { formatDateTime, humanizeLabel } from '../../utils/format.js';
-import { DataTable, PageHeader, Tabs } from '../../components/ui/index.js';
+import { PageHeader, Tabs } from '../../components/ui/index.js';
 import { AppearanceTab } from './AppearanceTab.jsx';
 import { OrganizationTab } from './OrganizationTab.jsx';
 import { WarehousesTab } from './WarehousesTab.jsx';
 import { MembersTab } from './MembersTab.jsx';
+import { AuditLogsTab } from './AuditLogsTab.jsx';
 import { AccountTab } from './AccountTab.jsx';
 
 export function SettingsPage() {
   useDocumentTitle('Settings');
-  const { organization, can } = useAuth();
+  const { can } = useAuth();
   const toast = useToast();
   const [activeTab, setActiveTab] = useState('appearance');
   const [showArchivedWh, setShowArchivedWh] = useState(false);
-  const [state, setState] = useState({ warehouses: [], members: [], auditLogs: [] });
+  const [state, setState] = useState({ warehouses: [], members: [], auditTotal: 0 });
 
   const loadData = useCallback(async () => {
     try {
       const [whRes, mRes, aRes] = await Promise.all([
         warehousesApi.list(showArchivedWh),
         can(PERMISSIONS.MEMBERS_READ) ? orgApi.listMembers() : Promise.resolve(null),
-        can(PERMISSIONS.AUDIT_READ) ? auditApi.list(40) : Promise.resolve(null),
+        can(PERMISSIONS.AUDIT_READ) ? auditApi.list({ limit: 1 }) : Promise.resolve(null),
       ]);
       setState({
         warehouses: whRes?.items || [],
         members: mRes?.items || [],
-        auditLogs: aRes?.items || [],
+        auditTotal: aRes?.pagination?.total || 0,
       });
     } catch (err) {
       toast.error(err.message);
@@ -41,12 +41,16 @@ export function SettingsPage() {
     loadData();
   }, [loadData]);
 
+  const handleAuditTotal = useCallback((total) => {
+    setState((prev) => (prev.auditTotal === total ? prev : { ...prev, auditTotal: total }));
+  }, []);
+
   const tabs = [
     { id: 'appearance', label: 'Appearance' },
     { id: 'organization', label: 'Organization' },
     { id: 'warehouses', label: 'Warehouses', count: state.warehouses.length },
     ...(can(PERMISSIONS.MEMBERS_READ) ? [{ id: 'members', label: 'Members & Roles', count: state.members.length }] : []),
-    ...(can(PERMISSIONS.AUDIT_READ) ? [{ id: 'audit', label: 'Audit Logs', count: state.auditLogs.length }] : []),
+    ...(can(PERMISSIONS.AUDIT_READ) ? [{ id: 'audit', label: 'Audit Logs', count: state.auditTotal }] : []),
     { id: 'account', label: 'Account' },
   ];
 
@@ -66,18 +70,7 @@ export function SettingsPage() {
         />
       )}
       {activeTab === 'members' && <MembersTab members={state.members} onChanged={loadData} />}
-      {activeTab === 'audit' && (
-        <DataTable
-          caption="Append-only organization audit log"
-          columns={[
-            { key: 'createdAt', label: 'Timestamp', render: (r) => formatDateTime(r.createdAt, organization?.timezone) },
-            { key: 'user', label: 'Actor', render: (r) => r.user?.name || 'System' },
-            { key: 'action', label: 'Action', render: (r) => humanizeLabel(r.action) },
-            { key: 'entityType', label: 'Entity', render: (r) => humanizeLabel(r.entityType) },
-          ]}
-          rows={state.auditLogs}
-        />
-      )}
+      {activeTab === 'audit' && <AuditLogsTab onTotalChange={handleAuditTotal} />}
       {activeTab === 'account' && <AccountTab />}
     </div>
   );

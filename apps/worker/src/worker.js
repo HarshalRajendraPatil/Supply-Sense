@@ -22,7 +22,8 @@ async function bootstrap() {
   const logger = createWorkerLogger(env.LOG_LEVEL);
 
   // Import API DB/models/services after env loading so dotenv values are present
-  const [{ connectDatabase, disconnectDatabase }, models, { recordAuditLog }, { createNotification }, { getStorageAdapter }, { generateRuleBasedRecommendations }, { recomputeSupplierMetrics }] =
+  process.env.SUPPLYSENSE_SERVICE = 'worker';
+  const [{ connectDatabase, disconnectDatabase }, models, { recordAuditLog }, { createNotification }, { getStorageAdapter, getStorageAdapterForDriver, closeStorageAdapters }, { generateRuleBasedRecommendations }, { recomputeSupplierMetrics }] =
     await Promise.all([
       import('@supplysense/api/db'),
       import('@supplysense/api/models'),
@@ -33,7 +34,7 @@ async function bootstrap() {
       import('@supplysense/api/services/suppliers'),
     ]);
 
-  await connectDatabase(env.MONGODB_URI);
+  const dbConnection = await connectDatabase(env.MONGODB_URI, env.MONGODB_DB_NAME);
 
   const producerConnection = createRedisConnection(env.REDIS_URL, {
     logger,
@@ -66,6 +67,7 @@ async function bootstrap() {
       recomputeSupplierMetrics,
     },
     storage: getStorageAdapter(),
+    getStorageForDriver: getStorageAdapterForDriver,
     emailService,
     frontendOrigin: env.FRONTEND_ORIGIN,
     logger,
@@ -140,13 +142,17 @@ async function bootstrap() {
   let healthServer = null;
   if (env.WORKER_HEALTH_PORT > 0) {
     healthServer = http.createServer((_req, res) => {
-      res.writeHead(200, { 'Content-Type': 'application/json' });
+      const mongoReady = dbConnection?.readyState === 1;
+      const redisReady = producerConnection.status === 'ready';
+      const healthy = mongoReady && redisReady;
+      res.writeHead(healthy ? 200 : 503, { 'Content-Type': 'application/json' });
       res.end(
         JSON.stringify({
-          status: 'ok',
+          status: healthy ? 'ok' : 'degraded',
           workerId: env.WORKER_ID,
           queues: ALL_QUEUE_NAMES.length,
-          redisReady: producerConnection.status === 'ready',
+          mongoReady,
+          redisReady,
         }),
       );
     });
@@ -179,6 +185,7 @@ async function bootstrap() {
       await Promise.allSettled(workers.map((w) => w.close()));
       await closeAllQueues();
       await emailService.close().catch(() => {});
+      await closeStorageAdapters().catch(() => {});
       await Promise.allSettled(workerConnections.map((c) => c.quit()));
       await producerConnection.quit().catch(() => {});
       if (healthServer) await new Promise((r) => healthServer.close(r));

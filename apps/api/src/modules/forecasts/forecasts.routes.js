@@ -8,6 +8,7 @@ import {
   ModelPerformanceSnapshot,
   ModelVersion,
   Product,
+  Warehouse,
 } from '../../database/models/index.js';
 import { authenticate } from '../../middleware/auth.js';
 import { requirePermission } from '../../middleware/rbac.js';
@@ -15,6 +16,7 @@ import { validate } from '../../middleware/validate.js';
 import { enqueueJobWithOutbox, isQueueConfigured } from '../../services/queue.service.js';
 import { notFound } from '../../utils/AppError.js';
 import { asyncHandler } from '../../utils/asyncHandler.js';
+import { assertAllExistInOrg, findTenantEntityOrThrow } from '../../utils/tenantGuards.js';
 
 const router = express.Router();
 router.use(authenticate);
@@ -41,6 +43,15 @@ router.post(
   requirePermission(PERMISSIONS.FORECASTS_TRIGGER),
   validate(triggerForecastSchema),
   asyncHandler(async (req, res) => {
+    if (req.body.warehouseId) {
+      await findTenantEntityOrThrow(Warehouse, req.tenant.organizationId, req.body.warehouseId, {
+        label: 'Warehouse',
+      });
+    }
+    if (Array.isArray(req.body.productIds) && req.body.productIds.length > 0) {
+      await assertAllExistInOrg(Product, req.tenant.organizationId, req.body.productIds, 'product');
+    }
+
     const { job } = await enqueueJobWithOutbox({
       organizationId: req.tenant.organizationId,
       jobType: 'demand_forecasting',

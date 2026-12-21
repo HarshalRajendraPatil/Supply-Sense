@@ -110,28 +110,36 @@ export function buildOrgInviteEmail({
   inviterName = 'An administrator',
   role = 'viewer',
   loginUrl,
+  setupUrl = null,
   temporaryPassword = null,
 }) {
   const roleLabel = String(role || 'viewer').replaceAll('_', ' ');
   const subject = `You've been invited to ${organizationName} on SupplySense`;
 
-  const tempBlockText = temporaryPassword
-    ? `\nTemporary password: ${temporaryPassword}\nPlease change it after signing in (Settings → Account).\n`
-    : '\nSign in with your existing SupplySense account credentials.\n';
+  const tempBlockText = setupUrl
+    ? `\nSet your password using this one-time link (expires in 24 hours):\n${setupUrl}\n`
+    : temporaryPassword
+      ? `\nTemporary password: ${temporaryPassword}\nPlease change it after signing in (Settings → Account).\n`
+      : '\nSign in with your existing SupplySense account credentials to review and accept the invitation.\n';
 
-  const tempBlockHtml = temporaryPassword
-    ? `<div style="margin:16px 0;padding:12px 16px;background:#f8fafc;border:1px solid #cbd5e1;border-radius:8px;">
+  const tempBlockHtml = setupUrl
+    ? `<p style="margin:0 0 12px;">Use the button below to set your password and activate your account (this one-time link expires in 24 hours).</p>`
+    : temporaryPassword
+      ? `<div style="margin:16px 0;padding:12px 16px;background:#f8fafc;border:1px solid #cbd5e1;border-radius:8px;">
          <div style="font-size:12px;color:#475569;margin-bottom:4px;">Temporary password (change after first login):</div>
          <code style="font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:14px;color:#0f172a;">${escapeHtml(temporaryPassword)}</code>
        </div>`
-    : `<p style="margin:0 0 12px;">Sign in using your existing SupplySense account credentials.</p>`;
+      : `<p style="margin:0 0 12px;">Sign in using your existing SupplySense account credentials to review and accept the invitation.</p>`;
+
+  const ctaUrl = setupUrl || loginUrl;
+  const ctaLabel = setupUrl ? 'Set Password & Join' : 'Open SupplySense';
 
   const text = [
     `Hi ${recipientName},`,
     '',
-    `${inviterName} added you to ${organizationName} on SupplySense with the role: ${roleLabel}.`,
+    `${inviterName} invited you to ${organizationName} on SupplySense with the role: ${roleLabel}.`,
     tempBlockText,
-    `Sign in here: ${loginUrl}`,
+    setupUrl ? `Login page: ${loginUrl}` : `Sign in here: ${loginUrl}`,
   ].join('\n');
 
   const html = wrapEmailLayout({
@@ -139,11 +147,11 @@ export function buildOrgInviteEmail({
     preheader: `${inviterName} invited you as ${roleLabel}`,
     bodyHtml: `
       <p style="margin:0 0 12px;">Hi ${escapeHtml(recipientName)},</p>
-      <p style="margin:0 0 12px;"><strong>${escapeHtml(inviterName)}</strong> added you to <strong>${escapeHtml(organizationName)}</strong> on SupplySense with the role <strong>${escapeHtml(roleLabel)}</strong>.</p>
+      <p style="margin:0 0 12px;"><strong>${escapeHtml(inviterName)}</strong> invited you to <strong>${escapeHtml(organizationName)}</strong> on SupplySense with the role <strong>${escapeHtml(roleLabel)}</strong>.</p>
       ${tempBlockHtml}
     `,
-    ctaLabel: 'Open SupplySense',
-    ctaUrl: loginUrl,
+    ctaLabel,
+    ctaUrl,
   });
 
   return { subject, text, html };

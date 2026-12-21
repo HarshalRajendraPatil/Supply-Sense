@@ -105,7 +105,13 @@ export async function applyStockMovementInSession(
   ]);
 
   if (!product) throw notFound('Product not found in organization');
+  if (product.status === 'archived') {
+    throw badRequest(`Cannot record stock movement for archived product ${product.sku}`, 'PRODUCT_ARCHIVED');
+  }
   if (!warehouse) throw notFound('Warehouse not found in organization');
+  if (warehouse.status === 'archived') {
+    throw badRequest(`Cannot record stock movement for archived warehouse ${warehouse.code}`, 'WAREHOUSE_ARCHIVED');
+  }
 
   let balance = await InventoryBalance.findOne({
     organizationId,
@@ -122,8 +128,8 @@ export async function applyStockMovementInSession(
           productId,
           onHandQuantity: 0,
           reservedQuantity: 0,
-          reorderPoint: product.defaultReorderPoint || 0,
-          safetyStock: product.defaultSafetyStock || 0,
+          reorderPoint: product.defaultReorderPoint > 0 ? product.defaultReorderPoint : null,
+          safetyStock: product.defaultSafetyStock > 0 ? product.defaultSafetyStock : null,
           maxStockLevel: product.defaultMaxStock ?? null,
         },
       ],
@@ -208,11 +214,13 @@ export async function applyStockMovementInSession(
     incomingQuantity,
     reservedQuantity: balance.reservedQuantity,
   });
+  const effectiveReorderPoint = balance.reorderPoint ?? product.defaultReorderPoint ?? 0;
+  const effectiveSafetyStock = balance.safetyStock ?? product.defaultSafetyStock ?? 0;
   const status = determineStockStatus({
     onHandQuantity: balance.onHandQuantity,
     inventoryPosition,
-    reorderPoint: balance.reorderPoint || product.defaultReorderPoint || 0,
-    safetyStock: balance.safetyStock || product.defaultSafetyStock || 0,
+    reorderPoint: effectiveReorderPoint,
+    safetyStock: effectiveSafetyStock,
     maxStockLevel: balance.maxStockLevel ?? product.defaultMaxStock ?? null,
   });
 
@@ -229,7 +237,7 @@ export async function applyStockMovementInSession(
       type: typeMap[status],
       severity: status === 'low' ? 'warning' : 'critical',
       title: `${status.replaceAll('_', ' ').toUpperCase()}: ${product.sku}`,
-      message: `${product.canonicalName} at ${warehouse.name} has position ${inventoryPosition} (on-hand ${balance.onHandQuantity}, reorder point ${balance.reorderPoint || product.defaultReorderPoint || 0}).`,
+      message: `${product.canonicalName} at ${warehouse.name} has position ${inventoryPosition} (on-hand ${balance.onHandQuantity}, reorder point ${effectiveReorderPoint}).`,
       link: `/inventory?sku=${encodeURIComponent(product.sku)}`,
       dedupeKey,
     };
@@ -291,7 +299,10 @@ export async function recordInventoryMovement(payload) {
     return publicResult;
   } catch (err) {
     if (err?.code === 11000) {
-      throw conflict('Duplicate idempotency key for inventory movement', 'DUPLICATE_MOVEMENT');
+      if (err?.keyPattern?.idempotencyKey) {
+        throw conflict('Duplicate idempotency key for inventory movement', 'DUPLICATE_MOVEMENT');
+      }
+      throw conflict('Concurrent inventory balance conflict — please retry the request', 'INVENTORY_CONFLICT');
     }
     throw err;
   }
@@ -300,15 +311,15 @@ export async function recordInventoryMovement(payload) {
 /**
  * Enriches inventory balance documents with incoming stock, position, ATP, and status.
  */
-export function enrichBalances(balances, incomingMap) {
+export function enrichBalances(balances, incomingMap, defaultCurrency = 'INR') {
   return balances.map((b) => {
     const product = b.productId && typeof b.productId === 'object' ? b.productId : null;
     const warehouse = b.warehouseId && typeof b.warehouseId === 'object' ? b.warehouseId : null;
     const prodId = product ? String(product._id) : String(b.productId);
     const whId = warehouse ? String(warehouse._id) : String(b.warehouseId);
     const incomingQuantity = incomingMap.get(`${whId}:${prodId}`) || 0;
-    const reorderPoint = b.reorderPoint || product?.defaultReorderPoint || 0;
-    const safetyStock = b.safetyStock || product?.defaultSafetyStock || 0;
+    const reorderPoint = b.reorderPoint ?? product?.defaultReorderPoint ?? 0;
+    const safetyStock = b.safetyStock ?? product?.defaultSafetyStock ?? 0;
     const maxStockLevel = b.maxStockLevel ?? product?.defaultMaxStock ?? null;
     const inventoryPosition = calculateInventoryPosition({
       onHandQuantity: b.onHandQuantity,
@@ -327,6 +338,7 @@ export function enrichBalances(balances, incomingMap) {
       maxStockLevel,
     });
     const estimatedValueMinor = Math.round(b.onHandQuantity * (product?.standardCostMinor || 0));
+    const currency = product?.currency || defaultCurrency;
 
     return {
       id: String(b._id),
@@ -343,6 +355,7 @@ export function enrichBalances(balances, incomingMap) {
       safetyStock,
       maxStockLevel,
       stockStatus,
+      currency,
       estimatedValueMinor,
       updatedAt: b.updatedAt,
     };

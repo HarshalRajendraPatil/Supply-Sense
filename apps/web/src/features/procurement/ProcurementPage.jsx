@@ -1,12 +1,24 @@
-import { useCallback, useEffect, useState } from 'react';
-import { Plus, Sparkles } from 'lucide-react';
-import { PERMISSIONS } from '@supplysense/contracts';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
+import { Archive, Pencil, Plus, RotateCcw, Search, Sparkles } from 'lucide-react';
+import { INVOICE_APPROVAL_STATUSES, PERMISSIONS, PO_STATUSES } from '@supplysense/contracts';
 import { procurementApi, productsApi, suppliersApi, warehousesApi } from '../../api/endpoints.js';
 import { useAuth } from '../../context/AuthContext.jsx';
 import { useToast } from '../../context/ToastContext.jsx';
+import { useDebounce } from '../../hooks/useDebounce.js';
 import { useDocumentTitle } from '../../hooks/useDocumentTitle.js';
-import { formatCurrency, formatDate } from '../../utils/format.js';
-import { Badge, Button, DataTable, PageHeader, StatusBadge, Tabs } from '../../components/ui/index.js';
+import { formatCurrency, formatDate, humanizeLabel } from '../../utils/format.js';
+import {
+  Badge,
+  Button,
+  Card,
+  DataTable,
+  Input,
+  PageHeader,
+  Select,
+  StatusBadge,
+  Tabs,
+} from '../../components/ui/index.js';
 import { RecommendationReviewModal } from './RecommendationReviewModal.jsx';
 import { CreatePoModal } from './CreatePoModal.jsx';
 import { CreateInvoiceModal } from './CreateInvoiceModal.jsx';
@@ -14,63 +26,176 @@ import { InvoiceDetailModal } from './InvoiceDetailModal.jsx';
 import { PurchaseOrderDetailModal } from './PurchaseOrderDetailModal.jsx';
 import { RecordDeliveryModal } from './RecordDeliveryModal.jsx';
 
+const EMPTY_PAG = { page: 1, limit: 10, total: 0, totalPages: 1, hasNextPage: false, hasPreviousPage: false };
+
 export function ProcurementPage() {
   useDocumentTitle('Procurement');
   const { organization, can } = useAuth();
   const toast = useToast();
-  const [activeTab, setActiveTab] = useState('recommendations');
+  const [searchParams] = useSearchParams();
+  const validTabs = ['recommendations', 'purchase-orders', 'invoices', 'deliveries'];
+  const requestedTab = searchParams.get('tab');
+  const [activeTab, setActiveTab] = useState(
+    validTabs.includes(requestedTab) ? requestedTab : 'recommendations',
+  );
+  const reqRefs = useRef({ recs: 0, pos: 0, invoices: 0, deliveries: 0 });
+
+  useEffect(() => {
+    if (requestedTab && validTabs.includes(requestedTab)) {
+      setActiveTab(requestedTab);
+    }
+  }, [requestedTab]);
+
   const [selectedRec, setSelectedRec] = useState(null);
   const [selectedPo, setSelectedPo] = useState(null);
   const [selectedInvoice, setSelectedInvoice] = useState(null);
   const [poModalOpen, setPoModalOpen] = useState(false);
   const [invoiceModalOpen, setInvoiceModalOpen] = useState(false);
-  const [deliveryModalOpen, setDeliveryModalOpen] = useState(false);
+  const [deliveryModal, setDeliveryModal] = useState({ open: false, initialPoId: '', editingDeliveryId: null });
   const [generating, setGenerating] = useState(false);
-  const [state, setState] = useState({
-    recs: [],
-    pos: [],
-    invoices: [],
-    deliveries: [],
-    suppliers: [],
-    warehouses: [],
-    products: [],
+
+  // Catalog dropdown options (kept independent of table pagination)
+  const [refs, setRefs] = useState({ suppliers: [], warehouses: [], products: [], openPos: [], allPos: [] });
+
+  // Server-side query states for each tab
+  const [recQuery, setRecQuery] = useState({ page: 1, limit: 10, search: '', sortBy: 'createdAt', sortOrder: 'desc' });
+  const [poQuery, setPoQuery] = useState({
+    page: 1,
+    limit: 10,
+    search: '',
+    status: '',
+    includeArchived: false,
+    sortBy: 'orderDate',
+    sortOrder: 'desc',
+  });
+  const [invQuery, setInvQuery] = useState({ page: 1, limit: 10, search: '', approvalStatus: '', sortBy: 'invoiceDate', sortOrder: 'desc' });
+  const [delQuery, setDelQuery] = useState({ page: 1, limit: 10, search: '', deliveryStatus: '', sortBy: 'actualDeliveryDate', sortOrder: 'desc' });
+
+  const debouncedRecSearch = useDebounce(recQuery.search, 250);
+  const debouncedPoSearch = useDebounce(poQuery.search, 250);
+  const debouncedInvSearch = useDebounce(invQuery.search, 250);
+  const debouncedDelSearch = useDebounce(delQuery.search, 250);
+
+  const [tables, setTables] = useState({
+    recs: { items: [], pagination: EMPTY_PAG },
+    pos: { items: [], pagination: EMPTY_PAG },
+    invoices: { items: [], pagination: EMPTY_PAG },
+    deliveries: { items: [], pagination: EMPTY_PAG },
   });
 
-  const loadAll = useCallback(async () => {
+  const loadRefs = useCallback(async () => {
     try {
-      const [recRes, poRes, invRes, delRes, supRes, whRes, prodRes] = await Promise.all([
-        procurementApi.listRecommendations(50),
-        procurementApi.listPurchaseOrders(50),
-        procurementApi.listInvoices(50),
-        procurementApi.listDeliveries(50),
+      const [supRes, whRes, prodRes, openPoRes, allPoRes] = await Promise.all([
         suppliersApi.list({ limit: 100 }),
         warehousesApi.list(),
         productsApi.list({ limit: 100 }),
+        procurementApi.listPurchaseOrders({ status: 'confirmed,partially_received', limit: 100 }),
+        procurementApi.listPurchaseOrders({ limit: 100 }),
       ]);
-      setState({
-        recs: recRes.items || [],
-        pos: poRes.items || [],
-        invoices: invRes.items || [],
-        deliveries: delRes.items || [],
+      setRefs({
         suppliers: supRes.items || [],
         warehouses: whRes.items || [],
         products: prodRes.items || [],
+        openPos: openPoRes.items || [],
+        allPos: allPoRes.items || [],
       });
     } catch (err) {
       toast.error(err.message);
     }
   }, [toast]);
 
-  useEffect(() => {
-    loadAll();
-  }, [loadAll]);
+  const loadRecs = useCallback(async () => {
+    const reqId = ++reqRefs.current.recs;
+    try {
+      const res = await procurementApi.listRecommendations({
+        page: recQuery.page,
+        limit: recQuery.limit,
+        sortBy: recQuery.sortBy,
+        sortOrder: recQuery.sortOrder,
+        ...(debouncedRecSearch ? { search: debouncedRecSearch } : {}),
+      });
+      if (reqId !== reqRefs.current.recs) return;
+      setTables((prev) => ({ ...prev, recs: { items: res.items || [], pagination: res.pagination || EMPTY_PAG } }));
+    } catch (err) {
+      if (reqId !== reqRefs.current.recs) return;
+      toast.error(err.message);
+    }
+  }, [recQuery.page, recQuery.limit, recQuery.sortBy, recQuery.sortOrder, debouncedRecSearch, toast]);
+
+  const loadPos = useCallback(async () => {
+    const reqId = ++reqRefs.current.pos;
+    try {
+      const res = await procurementApi.listPurchaseOrders({
+        page: poQuery.page,
+        limit: poQuery.limit,
+        sortBy: poQuery.sortBy,
+        sortOrder: poQuery.sortOrder,
+        ...(debouncedPoSearch ? { search: debouncedPoSearch } : {}),
+        ...(poQuery.status ? { status: poQuery.status } : {}),
+        ...(poQuery.includeArchived ? { includeArchived: 'true' } : {}),
+      });
+      if (reqId !== reqRefs.current.pos) return;
+      setTables((prev) => ({ ...prev, pos: { items: res.items || [], pagination: res.pagination || EMPTY_PAG } }));
+    } catch (err) {
+      if (reqId !== reqRefs.current.pos) return;
+      toast.error(err.message);
+    }
+  }, [poQuery.page, poQuery.limit, poQuery.sortBy, poQuery.sortOrder, poQuery.status, poQuery.includeArchived, debouncedPoSearch, toast]);
+
+  const loadInvoices = useCallback(async () => {
+    const reqId = ++reqRefs.current.invoices;
+    try {
+      const res = await procurementApi.listInvoices({
+        page: invQuery.page,
+        limit: invQuery.limit,
+        sortBy: invQuery.sortBy,
+        sortOrder: invQuery.sortOrder,
+        ...(debouncedInvSearch ? { search: debouncedInvSearch } : {}),
+        ...(invQuery.approvalStatus ? { approvalStatus: invQuery.approvalStatus } : {}),
+      });
+      if (reqId !== reqRefs.current.invoices) return;
+      setTables((prev) => ({ ...prev, invoices: { items: res.items || [], pagination: res.pagination || EMPTY_PAG } }));
+    } catch (err) {
+      if (reqId !== reqRefs.current.invoices) return;
+      toast.error(err.message);
+    }
+  }, [invQuery.page, invQuery.limit, invQuery.sortBy, invQuery.sortOrder, invQuery.approvalStatus, debouncedInvSearch, toast]);
+
+  const loadDeliveries = useCallback(async () => {
+    const reqId = ++reqRefs.current.deliveries;
+    try {
+      const res = await procurementApi.listDeliveries({
+        page: delQuery.page,
+        limit: delQuery.limit,
+        sortBy: delQuery.sortBy,
+        sortOrder: delQuery.sortOrder,
+        ...(debouncedDelSearch ? { search: debouncedDelSearch } : {}),
+        ...(delQuery.deliveryStatus ? { deliveryStatus: delQuery.deliveryStatus } : {}),
+      });
+      if (reqId !== reqRefs.current.deliveries) return;
+      setTables((prev) => ({ ...prev, deliveries: { items: res.items || [], pagination: res.pagination || EMPTY_PAG } }));
+    } catch (err) {
+      if (reqId !== reqRefs.current.deliveries) return;
+      toast.error(err.message);
+    }
+  }, [delQuery.page, delQuery.limit, delQuery.sortBy, delQuery.sortOrder, delQuery.deliveryStatus, debouncedDelSearch, toast]);
+
+  useEffect(() => { loadRefs(); }, [loadRefs]);
+  useEffect(() => { loadRecs(); }, [loadRecs]);
+  useEffect(() => { loadPos(); }, [loadPos]);
+  useEffect(() => { loadInvoices(); }, [loadInvoices]);
+  useEffect(() => { loadDeliveries(); }, [loadDeliveries]);
+
+  const loadAll = useCallback(async () => {
+    await Promise.all([loadRefs(), loadRecs(), loadPos(), loadInvoices(), loadDeliveries()]);
+  }, [loadRefs, loadRecs, loadPos, loadInvoices, loadDeliveries]);
 
   async function handleGenerateRecs() {
     setGenerating(true);
     try {
       const res = await procurementApi.generateRecommendations({});
       toast.success(`Generated ${res.generatedCount} rule-based recommendation(s)`);
-      loadAll();
+      loadRecs();
     } catch (err) {
       toast.error(err.message);
     } finally {
@@ -108,9 +233,33 @@ export function ProcurementPage() {
     try {
       await procurementApi.updatePoStatus(id, status);
       toast.success(`PO marked ${status.replaceAll('_', ' ')}`);
-      loadAll();
+      await Promise.all([loadPos(), loadRefs()]);
     } catch (err) {
       toast.error(err.message);
+    }
+  }
+
+  async function handleArchivePo(id) {
+    try {
+      await procurementApi.archivePurchaseOrder(id);
+      toast.success('Purchase order archived');
+      await Promise.all([loadPos(), loadRefs()]);
+      return true;
+    } catch (err) {
+      toast.error(err.message);
+      return false;
+    }
+  }
+
+  async function handleRestorePo(id) {
+    try {
+      await procurementApi.restorePurchaseOrder(id);
+      toast.success('Purchase order restored');
+      await Promise.all([loadPos(), loadRefs()]);
+      return true;
+    } catch (err) {
+      toast.error(err.message);
+      return false;
     }
   }
 
@@ -118,25 +267,50 @@ export function ProcurementPage() {
     try {
       await procurementApi.updateInvoiceApproval(id, approvalStatus);
       toast.success(`Invoice ${approvalStatus}`);
-      loadAll();
+      loadInvoices();
+      return true;
     } catch (err) {
       toast.error(err.message);
+      return false;
     }
   }
 
-  const openPosForDelivery = state.pos.filter((p) => ['confirmed', 'partially_received'].includes(p.status));
+  function openNewDelivery(initialPoId = '') {
+    setDeliveryModal({ open: true, initialPoId, editingDeliveryId: null });
+  }
+
+  function openEditDelivery(deliveryId) {
+    setDeliveryModal({ open: true, initialPoId: '', editingDeliveryId: deliveryId });
+  }
 
   function renderPoActions(po) {
     if (!can(PERMISSIONS.PROCUREMENT_WRITE)) return '—';
     const actions = [];
-    if (po.status === 'draft') {
-      actions.push(<Button key="send" size="sm" variant="secondary" onClick={() => handlePoStatus(po.id, 'sent')}>Mark Sent</Button>);
-      actions.push(<Button key="confirm" size="sm" variant="subtle" onClick={() => handlePoStatus(po.id, 'confirmed')}>Confirm</Button>);
-    } else if (po.status === 'sent') {
-      actions.push(<Button key="confirm" size="sm" variant="subtle" onClick={() => handlePoStatus(po.id, 'confirmed')}>Confirm</Button>);
-    }
-    if (['draft', 'sent', 'confirmed', 'partially_received'].includes(po.status)) {
-      actions.push(<Button key="cancel" size="sm" variant="danger" onClick={() => handlePoStatus(po.id, 'cancelled')}>Cancel</Button>);
+    if (po.isArchived) {
+      actions.push(
+        <Button key="restore" size="sm" variant="secondary" onClick={() => handleRestorePo(po.id)}>
+          <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
+          Restore
+        </Button>,
+      );
+    } else {
+      if (po.status === 'draft') {
+        actions.push(<Button key="send" size="sm" variant="secondary" onClick={() => handlePoStatus(po.id, 'sent')}>Mark Sent</Button>);
+        actions.push(<Button key="confirm" size="sm" variant="subtle" onClick={() => handlePoStatus(po.id, 'confirmed')}>Confirm</Button>);
+      } else if (po.status === 'sent') {
+        actions.push(<Button key="confirm" size="sm" variant="subtle" onClick={() => handlePoStatus(po.id, 'confirmed')}>Confirm</Button>);
+      }
+      if (['draft', 'sent', 'confirmed', 'partially_received'].includes(po.status)) {
+        actions.push(<Button key="cancel" size="sm" variant="danger" onClick={() => handlePoStatus(po.id, 'cancelled')}>Cancel</Button>);
+      }
+      if (po.status === 'received') {
+        actions.push(
+          <Button key="archive" size="sm" variant="secondary" onClick={() => handleArchivePo(po.id)} aria-label={`Archive ${po.orderNumber}`}>
+            <Archive className="h-3.5 w-3.5" aria-hidden="true" />
+            Archive
+          </Button>,
+        );
+      }
     }
     return actions.length ? <div className="inline-flex flex-wrap justify-end gap-1.5">{actions}</div> : '—';
   }
@@ -157,7 +331,7 @@ export function ProcurementPage() {
             {can(PERMISSIONS.PROCUREMENT_WRITE) && (
               <>
                 <Button variant="secondary" onClick={() => setInvoiceModalOpen(true)}>Record Supplier Invoice</Button>
-                <Button variant="secondary" onClick={() => setDeliveryModalOpen(true)}>Record Delivery</Button>
+                <Button variant="secondary" onClick={() => openNewDelivery('')}>Record Delivery</Button>
                 <Button onClick={() => setPoModalOpen(true)}>
                   <Plus className="h-4 w-4" aria-hidden="true" />
                   New PO
@@ -173,10 +347,10 @@ export function ProcurementPage() {
         onChange={setActiveTab}
         ariaLabel="Procurement sections"
         tabs={[
-          { id: 'recommendations', label: 'Recommendations', count: state.recs.length },
-          { id: 'purchase-orders', label: 'Purchase Orders', count: state.pos.length },
-          { id: 'invoices', label: 'Invoices', count: state.invoices.length },
-          { id: 'deliveries', label: 'Deliveries', count: state.deliveries.length },
+          { id: 'recommendations', label: 'Recommendations', count: tables.recs.pagination.total },
+          { id: 'purchase-orders', label: 'Purchase Orders', count: tables.pos.pagination.total },
+          { id: 'invoices', label: 'Invoices', count: tables.invoices.pagination.total },
+          { id: 'deliveries', label: 'Deliveries', count: tables.deliveries.pagination.total },
         ]}
       />
 
@@ -188,10 +362,21 @@ export function ProcurementPage() {
           </div>
           <DataTable
             caption="Procurement recommendations awaiting review"
+            serverMode
+            searchPlaceholder="Search SKU, product, supplier, or rationale..."
+            searchValue={recQuery.search}
+            onSearchChange={(val) => setRecQuery((p) => ({ ...p, search: val, page: 1 }))}
+            sortBy={recQuery.sortBy}
+            sortOrder={recQuery.sortOrder}
+            onSortChange={(sortBy, sortOrder) => setRecQuery((p) => ({ ...p, sortBy, sortOrder, page: 1 }))}
+            pagination={tables.recs.pagination}
+            onPageChange={(page) => setRecQuery((p) => ({ ...p, page }))}
+            onPageSizeChange={(limit) => setRecQuery((p) => ({ ...p, limit, page: 1 }))}
             columns={[
               {
                 key: 'product',
                 label: 'Product',
+                sortable: false,
                 render: (r) => (
                   <button type="button" onClick={() => openRecDetail(r.id)} className="text-left bg-transparent border-0 p-0 cursor-pointer hover:underline" style={{ color: 'var(--brand)' }}>
                     <span className="font-mono-data text-xs block">{r.product?.sku}</span>
@@ -199,53 +384,138 @@ export function ProcurementPage() {
                   </button>
                 ),
               },
-              { key: 'warehouse', label: 'Warehouse', render: (r) => r.warehouse?.code || '—' },
-              { key: 'supplier', label: 'Supplier', render: (r) => r.supplier?.name || '—' },
+              { key: 'warehouse', label: 'Warehouse', sortable: false, render: (r) => r.warehouse?.code || '—' },
+              { key: 'supplier', label: 'Supplier', sortable: false, render: (r) => r.supplier?.name || '—' },
               { key: 'recommendedQuantity', label: 'Qty', align: 'right', render: (r) => <span className="tabular-nums font-semibold">{r.recommendedQuantity}</span> },
               { key: 'estimatedCostMinor', label: 'Est. Cost', align: 'right', render: (r) => <span className="font-mono-data text-xs">{formatCurrency(r.estimatedCostMinor, r.currency)}</span> },
               { key: 'source', label: 'Engine', render: (r) => <Badge tone="pending" showIcon={false}>{r.source === 'rule_based_mern' ? 'Rule-Based' : r.source}</Badge> },
               { key: 'status', label: 'Status', render: (r) => <StatusBadge status={r.status} /> },
-              { key: 'action', label: 'Review', align: 'right', render: (r) => <Button size="sm" variant="secondary" onClick={() => openRecDetail(r.id)}>Review</Button> },
+              { key: 'action', label: 'Review', align: 'right', sortable: false, render: (r) => <Button size="sm" variant="secondary" onClick={() => openRecDetail(r.id)}>Review</Button> },
             ]}
-            rows={state.recs}
+            rows={tables.recs.items}
             emptyMessage="No procurement recommendations yet. Click Generate Recommendations to analyze stock vs reorder points."
           />
         </div>
       )}
 
       {activeTab === 'purchase-orders' && (
-        <DataTable
-          caption="Purchase orders"
-          columns={[
-            {
-              key: 'orderNumber',
-              label: 'PO Number',
-              render: (r) => (
-                <button
-                  type="button"
-                  onClick={() => openPoDetail(r.id)}
-                  className="font-mono-data text-xs font-medium bg-transparent border-0 p-0 cursor-pointer hover:underline"
-                  style={{ color: 'var(--brand)' }}
+        <div className="space-y-3">
+          <search>
+            <Card className="p-3.5 flex flex-col sm:flex-row sm:items-center gap-3 justify-between">
+              <div className="flex flex-col sm:flex-row gap-2.5 flex-1">
+                <div className="relative flex-1 max-w-md">
+                  <Search className="h-4 w-4 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" style={{ color: 'var(--text-muted)' }} aria-hidden="true" />
+                  <Input
+                    aria-label="Search purchase orders"
+                    placeholder="Search PO #, supplier, warehouse, or notes..."
+                    value={poQuery.search}
+                    onChange={(e) => setPoQuery((p) => ({ ...p, search: e.target.value, page: 1 }))}
+                    className="pl-9"
+                  />
+                </div>
+                <Select
+                  aria-label="Filter purchase orders by status"
+                  value={poQuery.status}
+                  onChange={(e) => setPoQuery((p) => ({ ...p, status: e.target.value, page: 1 }))}
+                  className="sm:w-48"
                 >
-                  {r.orderNumber}
-                </button>
-              ),
-            },
-            { key: 'supplier', label: 'Supplier', render: (r) => r.supplier?.name || '—' },
-            { key: 'warehouse', label: 'Warehouse', render: (r) => r.warehouse?.code || '—' },
-            { key: 'promisedDeliveryDate', label: 'Promised Date', render: (r) => formatDate(r.promisedDeliveryDate, organization?.timezone) },
-            { key: 'total', label: 'Total', align: 'right', render: (r) => <span className="font-mono-data text-xs">{formatCurrency(r.totalAmountMinor, r.currency)}</span> },
-            { key: 'status', label: 'Status', render: (r) => <StatusBadge status={r.status} /> },
-            { key: 'actions', label: 'Status Actions', align: 'right', render: renderPoActions },
-          ]}
-          rows={state.pos}
-          emptyMessage="No purchase orders created yet."
-        />
+                  <option value="">All statuses</option>
+                  {PO_STATUSES.map((st) => <option key={st} value={st}>{humanizeLabel(st)}</option>)}
+                </Select>
+              </div>
+              <label className="inline-flex items-center gap-2 text-xs cursor-pointer whitespace-nowrap" style={{ color: 'var(--text-secondary)' }}>
+                <input
+                  type="checkbox"
+                  checked={poQuery.includeArchived}
+                  onChange={(e) => setPoQuery((p) => ({ ...p, includeArchived: e.target.checked, page: 1 }))}
+                />
+                Show archived POs
+              </label>
+            </Card>
+          </search>
+
+          <DataTable
+            caption="Purchase orders"
+            serverMode
+            searchable={false}
+            sortBy={poQuery.sortBy}
+            sortOrder={poQuery.sortOrder}
+            onSortChange={(sortBy, sortOrder) => setPoQuery((p) => ({ ...p, sortBy, sortOrder, page: 1 }))}
+            pagination={tables.pos.pagination}
+            onPageChange={(page) => setPoQuery((p) => ({ ...p, page }))}
+            onPageSizeChange={(limit) => setPoQuery((p) => ({ ...p, limit, page: 1 }))}
+            columns={[
+              {
+                key: 'orderNumber',
+                label: 'PO Number',
+                render: (r) => (
+                  <button
+                    type="button"
+                    onClick={() => openPoDetail(r.id)}
+                    className="font-mono-data text-xs font-medium bg-transparent border-0 p-0 cursor-pointer hover:underline"
+                    style={{ color: 'var(--brand)' }}
+                  >
+                    {r.orderNumber}
+                  </button>
+                ),
+              },
+              { key: 'supplier', label: 'Supplier', sortable: false, render: (r) => r.supplier?.name || '—' },
+              { key: 'warehouse', label: 'Warehouse', sortable: false, render: (r) => r.warehouse?.code || '—' },
+              { key: 'promisedDeliveryDate', label: 'Promised Date', render: (r) => formatDate(r.promisedDeliveryDate, organization?.timezone) },
+              {
+                key: 'delivered',
+                label: 'Delivered',
+                align: 'right',
+                sortable: false,
+                render: (r) => (
+                  <span className="font-mono-data text-xs tabular-nums whitespace-nowrap">
+                    {r.deliverySummary?.receivedQuantity ?? 0} / {r.deliverySummary?.orderedQuantity ?? 0}
+                  </span>
+                ),
+              },
+              { key: 'totalAmountMinor', label: 'Total', align: 'right', render: (r) => <span className="font-mono-data text-xs">{formatCurrency(r.totalAmountMinor, r.currency)}</span> },
+              {
+                key: 'status',
+                label: 'Status',
+                render: (r) => (
+                  <div className="inline-flex items-center gap-1.5 flex-wrap">
+                    <StatusBadge status={r.status} />
+                    {r.isArchived && <Badge tone="pending">Archived</Badge>}
+                  </div>
+                ),
+              },
+              { key: 'actions', label: 'Status Actions', align: 'right', sortable: false, render: renderPoActions },
+            ]}
+            rows={tables.pos.items}
+            emptyMessage="No purchase orders found."
+          />
+        </div>
       )}
 
       {activeTab === 'invoices' && (
         <DataTable
           caption="Supplier invoices"
+          serverMode
+          searchPlaceholder="Search invoice #, supplier, PO #, or tax ID..."
+          searchValue={invQuery.search}
+          onSearchChange={(val) => setInvQuery((p) => ({ ...p, search: val, page: 1 }))}
+          sortBy={invQuery.sortBy}
+          sortOrder={invQuery.sortOrder}
+          onSortChange={(sortBy, sortOrder) => setInvQuery((p) => ({ ...p, sortBy, sortOrder, page: 1 }))}
+          pagination={tables.invoices.pagination}
+          onPageChange={(page) => setInvQuery((p) => ({ ...p, page }))}
+          onPageSizeChange={(limit) => setInvQuery((p) => ({ ...p, limit, page: 1 }))}
+          toolbarExtra={
+            <Select
+              aria-label="Filter invoices by approval status"
+              value={invQuery.approvalStatus}
+              onChange={(e) => setInvQuery((p) => ({ ...p, approvalStatus: e.target.value, page: 1 }))}
+              className="min-h-[34px] py-1 text-xs sm:w-44"
+            >
+              <option value="">All approvals</option>
+              {INVOICE_APPROVAL_STATUSES.map((st) => <option key={st} value={st}>{humanizeLabel(st)}</option>)}
+            </Select>
+          }
           columns={[
             {
               key: 'invoiceNumber',
@@ -261,14 +531,31 @@ export function ProcurementPage() {
                 </button>
               ),
             },
-            { key: 'supplier', label: 'Supplier', render: (r) => r.supplier?.name || '—' },
+            { key: 'supplier', label: 'Supplier', sortable: false, render: (r) => r.supplier?.name || '—' },
+            {
+              key: 'po',
+              label: 'PO #',
+              sortable: false,
+              render: (r) =>
+                r.purchaseOrder?.id ? (
+                  <button
+                    type="button"
+                    onClick={() => openPoDetail(r.purchaseOrder.id)}
+                    className="font-mono-data text-xs bg-transparent border-0 p-0 cursor-pointer hover:underline"
+                    style={{ color: 'var(--brand)' }}
+                  >
+                    {r.purchaseOrder.orderNumber}
+                  </button>
+                ) : '—',
+            },
             { key: 'invoiceDate', label: 'Date', render: (r) => formatDate(r.invoiceDate, organization?.timezone) },
-            { key: 'total', label: 'Total', align: 'right', render: (r) => <span className="font-mono-data text-xs">{formatCurrency(r.totalAmountMinor, r.currency)}</span> },
+            { key: 'totalAmountMinor', label: 'Total', align: 'right', render: (r) => <span className="font-mono-data text-xs">{formatCurrency(r.totalAmountMinor, r.currency)}</span> },
             { key: 'approvalStatus', label: 'Approval', render: (r) => <StatusBadge status={r.approvalStatus} /> },
             {
               key: 'actions',
               label: 'Action',
               align: 'right',
+              sortable: false,
               render: (r) =>
                 can(PERMISSIONS.INVOICES_APPROVE) && ['pending_review', 'duplicate_flagged'].includes(r.approvalStatus) ? (
                   <div className="inline-flex gap-1.5">
@@ -278,7 +565,7 @@ export function ProcurementPage() {
                 ) : '—',
             },
           ]}
-          rows={state.invoices}
+          rows={tables.invoices.items}
           emptyMessage="No invoices recorded yet."
         />
       )}
@@ -286,10 +573,35 @@ export function ProcurementPage() {
       {activeTab === 'deliveries' && (
         <DataTable
           caption="Recorded deliveries and timeliness"
+          serverMode
+          searchPlaceholder="Search PO #, supplier, status, or notes..."
+          searchValue={delQuery.search}
+          onSearchChange={(val) => setDelQuery((p) => ({ ...p, search: val, page: 1 }))}
+          sortBy={delQuery.sortBy}
+          sortOrder={delQuery.sortOrder}
+          onSortChange={(sortBy, sortOrder) => setDelQuery((p) => ({ ...p, sortBy, sortOrder, page: 1 }))}
+          pagination={tables.deliveries.pagination}
+          onPageChange={(page) => setDelQuery((p) => ({ ...p, page }))}
+          onPageSizeChange={(limit) => setDelQuery((p) => ({ ...p, limit, page: 1 }))}
+          toolbarExtra={
+            <Select
+              aria-label="Filter deliveries by status"
+              value={delQuery.deliveryStatus}
+              onChange={(e) => setDelQuery((p) => ({ ...p, deliveryStatus: e.target.value, page: 1 }))}
+              className="min-h-[34px] py-1 text-xs sm:w-40"
+            >
+              <option value="">All statuses</option>
+              <option value="on_time">On Time</option>
+              <option value="late">Late</option>
+              <option value="partial">Partial</option>
+              <option value="cancelled">Cancelled</option>
+            </Select>
+          }
           columns={[
             {
               key: 'po',
               label: 'PO #',
+              sortable: false,
               render: (r) =>
                 r.purchaseOrder?.id ? (
                   <button
@@ -304,19 +616,57 @@ export function ProcurementPage() {
                   <span className="font-mono-data text-xs">{r.purchaseOrder?.orderNumber || '—'}</span>
                 ),
             },
-            { key: 'supplier', label: 'Supplier', render: (r) => r.supplier?.name || '—' },
-            { key: 'promised', label: 'Promised', render: (r) => formatDate(r.promisedDeliveryDate, organization?.timezone) },
-            { key: 'actual', label: 'Actual', render: (r) => formatDate(r.actualDeliveryDate, organization?.timezone) },
+            { key: 'supplier', label: 'Supplier', sortable: false, render: (r) => r.supplier?.name || '—' },
+            {
+              key: 'qtyProgress',
+              label: 'Delivered',
+              align: 'right',
+              sortable: false,
+              render: (r) => (
+                <span className="font-mono-data text-xs tabular-nums whitespace-nowrap">
+                  {r.deliveredTotal ?? 0} / {r.orderedTotal ?? 0}
+                </span>
+              ),
+            },
+            { key: 'promisedDeliveryDate', label: 'Promised', render: (r) => formatDate(r.promisedDeliveryDate, organization?.timezone) },
+            { key: 'actualDeliveryDate', label: 'Actual', render: (r) => formatDate(r.actualDeliveryDate, organization?.timezone) },
             { key: 'delayDays', label: 'Delay', align: 'right', render: (r) => `${r.delayDays || 0}d` },
             { key: 'deliveryStatus', label: 'Status', render: (r) => <StatusBadge status={r.deliveryStatus} /> },
+            {
+              key: 'actions',
+              label: 'Actions',
+              align: 'right',
+              sortable: false,
+              render: (r) =>
+                can(PERMISSIONS.PROCUREMENT_WRITE) && r.deliveryStatus === 'partial' && !r.purchaseOrder?.isArchived ? (
+                  <Button size="sm" variant="secondary" onClick={() => openEditDelivery(r.id)}>
+                    <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
+                    Edit
+                  </Button>
+                ) : '—',
+            },
           ]}
-          rows={state.deliveries}
+          rows={tables.deliveries.items}
           emptyMessage="No deliveries recorded yet."
         />
       )}
 
-      <RecommendationReviewModal selected={selectedRec} suppliers={state.suppliers} onClose={() => setSelectedRec(null)} onUpdated={loadAll} />
-      <PurchaseOrderDetailModal po={selectedPo} timezone={organization?.timezone} onClose={() => setSelectedPo(null)} />
+      <RecommendationReviewModal selected={selectedRec} suppliers={refs.suppliers} onClose={() => setSelectedRec(null)} onUpdated={loadAll} />
+      <PurchaseOrderDetailModal
+        po={selectedPo}
+        timezone={organization?.timezone}
+        canWrite={can(PERMISSIONS.PROCUREMENT_WRITE)}
+        onReceiveDelivery={(po) => {
+          if (po.status === 'partially_received' && po.delivery?.id) {
+            openEditDelivery(po.delivery.id);
+          } else {
+            openNewDelivery(po.id);
+          }
+        }}
+        onArchive={handleArchivePo}
+        onRestore={handleRestorePo}
+        onClose={() => setSelectedPo(null)}
+      />
       <InvoiceDetailModal
         invoice={selectedInvoice}
         timezone={organization?.timezone}
@@ -324,9 +674,16 @@ export function ProcurementPage() {
         onApprove={handleInvoiceApproval}
         onClose={() => setSelectedInvoice(null)}
       />
-      <CreatePoModal open={poModalOpen} onClose={() => setPoModalOpen(false)} suppliers={state.suppliers} warehouses={state.warehouses} products={state.products} onSuccess={loadAll} />
-      <CreateInvoiceModal open={invoiceModalOpen} onClose={() => setInvoiceModalOpen(false)} suppliers={state.suppliers} products={state.products} purchaseOrders={state.pos} onSuccess={loadAll} />
-      <RecordDeliveryModal open={deliveryModalOpen} onClose={() => setDeliveryModalOpen(false)} openPos={openPosForDelivery} products={state.products} onSuccess={loadAll} />
+      <CreatePoModal open={poModalOpen} onClose={() => setPoModalOpen(false)} suppliers={refs.suppliers} warehouses={refs.warehouses} products={refs.products} onSuccess={loadAll} />
+      <CreateInvoiceModal open={invoiceModalOpen} onClose={() => setInvoiceModalOpen(false)} suppliers={refs.suppliers} products={refs.products} purchaseOrders={refs.allPos} onSuccess={loadAll} />
+      <RecordDeliveryModal
+        open={deliveryModal.open}
+        onClose={() => setDeliveryModal({ open: false, initialPoId: '', editingDeliveryId: null })}
+        openPos={refs.openPos}
+        initialPoId={deliveryModal.initialPoId}
+        editingDeliveryId={deliveryModal.editingDeliveryId}
+        onSuccess={loadAll}
+      />
     </div>
   );
 }

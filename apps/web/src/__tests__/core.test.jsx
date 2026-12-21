@@ -1,15 +1,21 @@
 import { useState } from 'react';
 import { describe, expect, test, vi } from 'vitest';
-import { render, screen, fireEvent } from '@testing-library/react';
+import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
+import { computeAuditChanges, formatAuditValue } from '@supplysense/utils';
 import { ThemeProvider, useTheme } from '../context/ThemeContext.jsx';
 import { ToastProvider } from '../context/ToastContext.jsx';
+import { AuthProvider } from '../context/AuthContext.jsx';
 import { DataTable } from '../components/ui/DataTable.jsx';
 import { StatusBadge } from '../components/ui/primitives.jsx';
 import { PurchaseOrderDetailModal } from '../features/procurement/PurchaseOrderDetailModal.jsx';
 import { InvoiceDetailModal } from '../features/procurement/InvoiceDetailModal.jsx';
+import { RecordDeliveryModal } from '../features/procurement/RecordDeliveryModal.jsx';
+import { ProductFormModal } from '../features/products/ProductFormModal.jsx';
+import { AuditLogsTab } from '../features/settings/AuditLogsTab.jsx';
 import { DocumentReviewModal } from '../features/documents/DocumentReviewModal.jsx';
 import { JobDetailModal } from '../features/jobs/JobDetailModal.jsx';
+import { auditApi, procurementApi, productsApi } from '../api/endpoints.js';
 import {
   createEmptyLineItem,
   hydrateLineItems,
@@ -294,5 +300,238 @@ describe('Frontend core components & theme system', () => {
     );
     fireEvent.click(screen.getByRole('button', { name: 'Cancel Job' }));
     expect(onCancel).toHaveBeenCalledWith('job-2');
+  });
+
+  test('DataTable supports client-side search, column-wise sorting, and pagination', () => {
+    const sampleRows = [
+      { id: '1', sku: 'SKU-C', qty: 30 },
+      { id: '2', sku: 'SKU-A', qty: 10 },
+      { id: '3', sku: 'SKU-B', qty: 20 },
+      { id: '4', sku: 'SKU-D', qty: 50 },
+      { id: '5', sku: 'SKU-E', qty: 40 },
+      { id: '6', sku: 'SKU-F', qty: 60 },
+    ];
+
+    render(
+      <DataTable
+        caption="Paginated items"
+        defaultPageSize={5}
+        columns={[
+          { key: 'sku', label: 'SKU' },
+          { key: 'qty', label: 'Qty', align: 'right' },
+        ]}
+        rows={sampleRows}
+      />,
+    );
+
+    expect(screen.getByText('Showing 1–5 of 6')).toBeInTheDocument();
+    expect(screen.getByText('Page 1 of 2')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Next page of Paginated items' }));
+    expect(screen.getByText('Showing 6–6 of 6')).toBeInTheDocument();
+    expect(screen.getByText('SKU-F')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'SKU' }));
+    expect(screen.getByRole('columnheader', { name: 'SKU' })).toHaveAttribute('aria-sort', 'ascending');
+    expect(screen.getAllByRole('rowheader')[0]).toHaveTextContent('SKU-A');
+
+    fireEvent.click(screen.getByRole('button', { name: 'SKU' }));
+    expect(screen.getByRole('columnheader', { name: 'SKU' })).toHaveAttribute('aria-sort', 'descending');
+    expect(screen.getAllByRole('rowheader')[0]).toHaveTextContent('SKU-F');
+
+    fireEvent.change(screen.getByLabelText('Paginated items search'), { target: { value: 'SKU-B' } });
+    expect(screen.getByText('Showing 1–1 of 1')).toBeInTheDocument();
+    expect(screen.getByRole('rowheader', { name: 'SKU-B' })).toBeInTheDocument();
+  });
+
+  test('PurchaseOrderDetailModal shows item delivery status, remaining qty, and archive/delivery actions', () => {
+    HTMLDialogElement.prototype.showModal = function () { this.open = true; };
+    HTMLDialogElement.prototype.close = function () { this.open = false; };
+    const onArchive = vi.fn();
+
+    render(
+      <PurchaseOrderDetailModal
+        po={{
+          id: 'po-1',
+          orderNumber: 'PO-STAT-1',
+          status: 'received',
+          isArchived: false,
+          currency: 'INR',
+          promisedDeliveryDate: '2026-12-30',
+          supplier: { name: 'Bharat Electronics' },
+          warehouse: { name: 'Mumbai Depot' },
+          lineItems: [
+            { _id: 'l1', description: 'Sensor X', quantity: 10, receivedQuantity: 10, remainingQuantity: 0, deliveryStatus: 'received', unitPriceMinor: 1000, taxPercent: 18, lineTotalMinor: 11800 },
+            { _id: 'l2', description: 'Cable Y', quantity: 5, receivedQuantity: 2, remainingQuantity: 3, deliveryStatus: 'partially_received', unitPriceMinor: 500, taxPercent: 12, lineTotalMinor: 2800 },
+          ],
+          subtotalMinor: 12500,
+          taxMinor: 2100,
+          totalAmountMinor: 14600,
+        }}
+        canWrite
+        onArchive={onArchive}
+        onClose={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByText('Partially Received')).toBeInTheDocument();
+    expect(screen.getAllByText('Received').length).toBeGreaterThanOrEqual(2);
+    fireEvent.click(screen.getByRole('button', { name: 'Archive PO' }));
+    expect(onArchive).toHaveBeenCalledWith('po-1');
+  });
+
+  test('ProductFormModal allows adding typed optional specifications', async () => {
+    HTMLDialogElement.prototype.showModal = function () { this.open = true; };
+    HTMLDialogElement.prototype.close = function () { this.open = false; };
+    const createSpy = vi.spyOn(productsApi, 'create').mockResolvedValue({ product: { id: 'p1' } });
+    global.fetch = vi.fn().mockResolvedValue({ ok: false, json: async () => ({}) });
+
+    render(
+      <ToastProvider>
+        <AuthProvider>
+          <ProductFormModal open onClose={vi.fn()} onSuccess={vi.fn()} />
+        </AuthProvider>
+      </ToastProvider>,
+    );
+
+    fireEvent.change(screen.getByLabelText(/SKU/i), { target: { value: 'SPEC-UI-1' } });
+    fireEvent.change(screen.getByLabelText(/Canonical Name/i), { target: { value: 'Test Valve' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Add Specification' }));
+    fireEvent.change(screen.getByLabelText('Specification key 1'), { target: { value: 'pressureBar' } });
+    fireEvent.change(screen.getByLabelText('Specification type 1'), { target: { value: 'number' } });
+    fireEvent.change(screen.getByLabelText('Specification value 1'), { target: { value: '12' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save Product' }));
+
+    await waitFor(() => {
+      expect(createSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          sku: 'SPEC-UI-1',
+          specifications: { pressureBar: 12 },
+        }),
+      );
+    });
+    createSpy.mockRestore();
+  });
+
+  test('RecordDeliveryModal displays only PO ordered products and updates existing partial delivery', async () => {
+    HTMLDialogElement.prototype.showModal = function () { this.open = true; };
+    HTMLDialogElement.prototype.close = function () { this.open = false; };
+    const getPoSpy = vi.spyOn(procurementApi, 'getPurchaseOrder').mockResolvedValue({
+      purchaseOrder: {
+        id: 'po-p1',
+        orderNumber: 'PO-PART-1',
+        status: 'partially_received',
+        supplier: { name: 'Apex' },
+        lineItems: [
+          { _id: 'l1', productId: { _id: 'prod-1', sku: 'SEN-01', canonicalName: 'Sensor X', baseUnit: 'unit' }, description: 'Sensor X', quantity: 10, receivedQuantity: 4 },
+          { _id: 'l2', productId: { _id: 'prod-2', sku: 'CBL-02', canonicalName: 'Cable Y', baseUnit: 'meter' }, description: 'Cable Y', quantity: 5, receivedQuantity: 0 },
+        ],
+        delivery: {
+          id: 'del-1',
+          deliveryStatus: 'partial',
+          revision: 1,
+          actualDeliveryDate: '2026-12-20T00:00:00.000Z',
+          receivedIntoInventory: true,
+          notes: 'First batch',
+          deliveredItems: [
+            { productId: 'prod-1', quantityDelivered: 4, qualityIssue: false, notes: '' },
+            { productId: 'prod-2', quantityDelivered: 0, qualityIssue: false, notes: '' },
+          ],
+        },
+      },
+    });
+    const getDelSpy = vi.spyOn(procurementApi, 'getDelivery').mockResolvedValue({
+      delivery: { id: 'del-1', purchaseOrder: { id: 'po-p1' } },
+    });
+    const updateSpy = vi.spyOn(procurementApi, 'updateDelivery').mockResolvedValue({ delivery: { id: 'del-1' } });
+
+    render(
+      <ToastProvider>
+        <RecordDeliveryModal
+          open
+          editingDeliveryId="del-1"
+          openPos={[]}
+          onClose={vi.fn()}
+          onSuccess={vi.fn()}
+        />
+      </ToastProvider>,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText('Edit Partial Delivery: PO-PART-1')).toBeInTheDocument();
+    });
+    expect(screen.getByText('SEN-01')).toBeInTheDocument();
+    expect(screen.getByText('CBL-02')).toBeInTheDocument();
+    expect(screen.queryByLabelText('Product')).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Set All to Ordered' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Update Delivery' }));
+
+    await waitFor(() => {
+      expect(updateSpy).toHaveBeenCalledWith(
+        'del-1',
+        expect.objectContaining({
+          deliveredItems: [
+            expect.objectContaining({ productId: 'prod-1', quantityDelivered: 10 }),
+            expect.objectContaining({ productId: 'prod-2', quantityDelivered: 5 }),
+          ],
+        }),
+      );
+    });
+
+    getPoSpy.mockRestore();
+    getDelSpy.mockRestore();
+    updateSpy.mockRestore();
+  });
+
+  test('AuditLogsTab supports search/filters and displays field-level diffs in detail modal', async () => {
+    HTMLDialogElement.prototype.showModal = function () { this.open = true; };
+    HTMLDialogElement.prototype.close = function () { this.open = false; };
+    global.fetch = vi.fn().mockResolvedValue({ ok: false, json: async () => ({}) });
+    const auditSpy = vi.spyOn(auditApi, 'list').mockResolvedValue({
+      items: [
+        {
+          id: 'a1',
+          createdAt: '2026-12-20T10:00:00.000Z',
+          action: 'product_updated',
+          entityType: 'product',
+          entityId: 'prod-1234567890',
+          correlationId: 'corr-1',
+          user: { name: 'Aarav Mehta', email: 'admin@supplysense.demo' },
+          beforeState: { standardCostMinor: 1000 },
+          afterState: { standardCostMinor: 2000 },
+          changes: computeAuditChanges({ standardCostMinor: 1000 }, { standardCostMinor: 2000 }),
+        },
+      ],
+      pagination: { page: 1, limit: 10, total: 1, totalPages: 1, hasNextPage: false, hasPreviousPage: false },
+      availableFilters: {
+        entityTypes: ['product'],
+        actions: ['product_updated'],
+        users: [{ id: 'u1', name: 'Aarav Mehta', email: 'admin@supplysense.demo' }],
+      },
+    });
+
+    expect(formatAuditValue(true)).toBe('true');
+
+    render(
+      <ToastProvider>
+        <AuthProvider>
+          <AuditLogsTab />
+        </AuthProvider>
+      </ToastProvider>,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText('standardCostMinor')).toBeInTheDocument();
+    });
+    fireEvent.change(screen.getByLabelText('Filter audit logs by entity type'), { target: { value: 'product' } });
+    await waitFor(() => {
+      expect(auditSpy).toHaveBeenCalledTimes(2);
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Diff' }));
+    expect(await screen.findByText('Audit Entry: Product Updated')).toBeInTheDocument();
+    expect(screen.getByText('Changed')).toBeInTheDocument();
+
+    auditSpy.mockRestore();
   });
 });

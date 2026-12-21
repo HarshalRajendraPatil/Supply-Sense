@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { Check, XCircle } from 'lucide-react';
 import { CURRENCIES } from '@supplysense/contracts';
@@ -16,6 +16,7 @@ export function DocumentReviewModal({
   doc,
   suppliers,
   products,
+  purchaseOrders = [],
   defaultCurrency = 'INR',
   canApprove = false,
   readOnly = false,
@@ -28,6 +29,7 @@ export function DocumentReviewModal({
   const [rejectReason, setRejectReason] = useState('');
   const [form, setForm] = useState({
     supplierId: '',
+    purchaseOrderId: '',
     invoiceNumber: '',
     invoiceDate: new Date().toISOString().slice(0, 10),
     paymentTerms: 'Net 30',
@@ -48,6 +50,7 @@ export function DocumentReviewModal({
     setRejectReason('');
     setForm({
       supplierId: doc.supplier?.id || doc.supplierId?._id || doc.supplierId || '',
+      purchaseOrderId: '',
       invoiceNumber: doc.extraction?.invoiceNumber || '',
       invoiceDate: doc.extraction?.invoiceDate || new Date().toISOString().slice(0, 10),
       paymentTerms: doc.extraction?.paymentTerms || 'Net 30',
@@ -58,14 +61,30 @@ export function DocumentReviewModal({
     setLineItems(hydrateLineItems(doc.extraction?.lineItems, currency));
   }, [doc, defaultCurrency]);
 
-  const set = (key) => (e) => setForm((prev) => ({ ...prev, [key]: e.target.value }));
+  const eligiblePos = useMemo(() => {
+    if (!form.supplierId) return purchaseOrders;
+    return purchaseOrders.filter((po) => (po.supplier?.id || po.supplierId) === form.supplierId);
+  }, [purchaseOrders, form.supplierId]);
+
+  const set = (key) => (e) => {
+    const val = e.target.value;
+    setForm((prev) => {
+      if (key === 'supplierId') {
+        const stillMatches = purchaseOrders.some(
+          (po) => po.id === prev.purchaseOrderId && (po.supplier?.id || po.supplierId) === val,
+        );
+        return { ...prev, supplierId: val, purchaseOrderId: stillMatches ? prev.purchaseOrderId : '' };
+      }
+      return { ...prev, [key]: val };
+    });
+  };
 
   async function saveExtraction({ approve = false }) {
     if (!doc) return;
     setSubmitting(true);
     try {
       const payloadLines = buildLineItemsPayload(lineItems, products, form.currency);
-      await documentsApi.updateExtraction(doc.id, {
+      const extractionPayload = {
         supplierId: form.supplierId || null,
         invoiceNumber: form.invoiceNumber,
         invoiceDate: form.invoiceDate,
@@ -74,18 +93,22 @@ export function DocumentReviewModal({
         currency: form.currency,
         notes: form.notes,
         lineItems: payloadLines,
-      });
+      };
 
       if (approve) {
+        // Single atomic transactional request (updates extraction + creates invoice)
         await documentsApi.approve(doc.id, {
           supplierId: form.supplierId || undefined,
+          purchaseOrderId: form.purchaseOrderId || null,
           invoiceNumber: form.invoiceNumber || undefined,
           invoiceDate: form.invoiceDate || undefined,
           currency: form.currency,
           notes: form.notes,
+          extraction: extractionPayload,
         });
         toast.success(`Document approved (${payloadLines.length} line item(s)) and converted into an Invoice`);
       } else {
+        await documentsApi.updateExtraction(doc.id, extractionPayload);
         toast.success(`Extracted fields saved (${payloadLines.length} line item(s))`);
       }
       onClose();
@@ -141,6 +164,9 @@ export function DocumentReviewModal({
           )}
           <DataTable
             caption="Extracted line items"
+            compact
+            defaultPageSize={5}
+            searchPlaceholder="Search extracted items..."
             rowKey={(r, idx) => `${r.description}-${idx}`}
             columns={[
               { key: 'description', label: 'Description' },
@@ -154,7 +180,7 @@ export function DocumentReviewModal({
           <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t" style={{ borderColor: 'var(--border-subtle)' }}>
             <div>
               {doc.approvedInvoiceId && (
-                <Link to="/procurement" onClick={onClose} className="text-sm font-medium underline" style={{ color: 'var(--brand)' }}>
+                <Link to="/procurement?tab=invoices" onClick={onClose} className="text-sm font-medium underline" style={{ color: 'var(--brand)' }}>
                   Open Procurement → Invoices
                 </Link>
               )}
@@ -164,7 +190,13 @@ export function DocumentReviewModal({
         </div>
       )}
       {doc && !isReadOnly && (
-        <div className="space-y-4">
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            saveExtraction({ approve: false });
+          }}
+          className="space-y-4"
+        >
           <p className="text-xs m-0" style={{ color: 'var(--text-muted)' }}>
             Enter or verify supplier invoice fields manually until Python OCR/NLP extraction is connected.
             Approving creates a verified Invoice record atomically.
@@ -196,7 +228,15 @@ export function DocumentReviewModal({
             </Field>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <Field label="Linked Purchase Order (optional)" htmlFor="ext-po">
+              <Select id="ext-po" value={form.purchaseOrderId} onChange={set('purchaseOrderId')}>
+                <option value="">None</option>
+                {eligiblePos.map((po) => (
+                  <option key={po.id} value={po.id}>{po.orderNumber} — {po.supplier?.name || ''}</option>
+                ))}
+              </Select>
+            </Field>
             <Field label="Supplier Tax ID / GST (optional)" htmlFor="ext-taxid">
               <Input id="ext-taxid" value={form.supplierTaxId} onChange={set('supplierTaxId')} placeholder="e.g. 27AABCU9603R1ZM" />
             </Field>
@@ -251,18 +291,26 @@ export function DocumentReviewModal({
               )}
             </div>
             <div className="flex flex-wrap justify-end gap-2">
-              <Button variant="secondary" loading={submitting} onClick={() => saveExtraction({ approve: false })}>
+              <Button type="submit" variant="secondary" loading={submitting}>
                 Save Draft
               </Button>
               {canApprove && (
-                <Button loading={submitting} onClick={() => saveExtraction({ approve: true })}>
+                <Button
+                  type="button"
+                  loading={submitting}
+                  onClick={(e) => {
+                    const formEl = e.currentTarget.closest('form');
+                    if (formEl && !formEl.reportValidity()) return;
+                    saveExtraction({ approve: true });
+                  }}
+                >
                   <Check className="h-4 w-4" aria-hidden="true" />
                   Approve &amp; Create Invoice
                 </Button>
               )}
             </div>
           </div>
-        </div>
+        </form>
       )}
     </Modal>
   );

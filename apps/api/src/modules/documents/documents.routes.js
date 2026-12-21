@@ -13,13 +13,15 @@ import { requirePermission } from '../../middleware/rbac.js';
 import { validate, validateObjectIdParam } from '../../middleware/validate.js';
 import { asyncHandler } from '../../utils/asyncHandler.js';
 import * as documentsController from './documents.controller.js';
+import { verifySignedUploadRequest } from './documents.service.js';
 
 const router = express.Router();
 
-// Signed raw binary upload target matching the S3/MinIO presigned PUT contract
+// Verify signed HMAC token BEFORE buffering raw binary payload into heap
 router.put(
   '/:id/upload/binary',
   validateObjectIdParam('id', 'document'),
+  asyncHandler(verifySignedUploadRequest),
   express.raw({ type: '*/*', limit: `${env.MAX_UPLOAD_SIZE_MB}mb` }),
   asyncHandler(documentsController.uploadBinary),
 );

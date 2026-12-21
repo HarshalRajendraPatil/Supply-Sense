@@ -22,6 +22,7 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext.jsx';
 import { useTheme } from '../../context/ThemeContext.jsx';
+import { useToast } from '../../context/ToastContext.jsx';
 import { notificationsApi } from '../../api/endpoints.js';
 import { humanizeLabel } from '../../utils/format.js';
 
@@ -41,11 +42,24 @@ const NAV_ITEMS = [
 ];
 
 export function AppShell() {
-  const { user, organization, role, logout } = useAuth();
+  const {
+    user,
+    organization,
+    memberships = [],
+    role,
+    logout,
+    switchOrganization,
+    acceptInvitation,
+    declineInvitation,
+  } = useAuth();
   const { resolvedScheme, toggleScheme } = useTheme();
+  const toast = useToast();
   const location = useLocation();
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [unreadCount, setUnreadCount] = useState(0);
+  const [switchingOrg, setSwitchingOrg] = useState(false);
+  const activeMemberships = memberships.filter((m) => m.status === 'active');
+  const pendingInvitations = memberships.filter((m) => m.status === 'invited');
 
   useEffect(() => {
     setSidebarOpen(false);
@@ -178,12 +192,45 @@ export function AppShell() {
               <Menu className="h-5 w-5" aria-hidden="true" />
             </button>
             <div className="min-w-0">
-              <span
-                className="text-sm font-semibold truncate block"
-                style={{ color: 'var(--text-primary)' }}
-              >
-                {organization?.name || 'SupplySense'}
-              </span>
+              {activeMemberships.length > 1 ? (
+                <select
+                  aria-label="Switch active organization"
+                  value={organization?.id || ''}
+                  disabled={switchingOrg}
+                  onChange={async (e) => {
+                    const nextOrgId = e.target.value;
+                    if (!nextOrgId || nextOrgId === organization?.id) return;
+                    setSwitchingOrg(true);
+                    try {
+                      await switchOrganization(nextOrgId);
+                      window.location.assign('/');
+                    } catch (err) {
+                      toast.error(err.message || 'Unable to switch organization');
+                    } finally {
+                      setSwitchingOrg(false);
+                    }
+                  }}
+                  className="text-sm font-semibold rounded-md border px-2 py-1 max-w-[220px] truncate cursor-pointer"
+                  style={{
+                    color: 'var(--text-primary)',
+                    background: 'var(--bg-subtle)',
+                    borderColor: 'var(--border-subtle)',
+                  }}
+                >
+                  {activeMemberships.map((m) => (
+                    <option key={m.organizationId} value={m.organizationId}>
+                      {m.name}
+                    </option>
+                  ))}
+                </select>
+              ) : (
+                <span
+                  className="text-sm font-semibold truncate block"
+                  style={{ color: 'var(--text-primary)' }}
+                >
+                  {organization?.name || 'SupplySense'}
+                </span>
+              )}
             </div>
             {organization?.isDemoSynthetic && (
               <span
@@ -243,6 +290,44 @@ export function AppShell() {
             </Link>
           </div>
         </header>
+
+        {pendingInvitations.length > 0 && (
+          <div
+            role="status"
+            className="border-b px-4 sm:px-6 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs"
+            style={{
+              background: 'var(--info-bg)',
+              color: 'var(--info-text)',
+              borderColor: 'var(--info-border)',
+            }}
+          >
+            {pendingInvitations.map((inv) => (
+              <div key={inv.memberId} className="flex flex-wrap items-center justify-between gap-3 w-full">
+                <span>
+                  You have been invited to join <strong>{inv.name}</strong> as <strong>{humanizeLabel(inv.role)}</strong>.
+                </span>
+                <div className="flex items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => acceptInvitation(inv.memberId).catch(() => {})}
+                    className="rounded px-2.5 py-1 font-semibold cursor-pointer border-0"
+                    style={{ background: 'var(--brand)', color: 'var(--brand-text)' }}
+                  >
+                    Accept
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => declineInvitation(inv.memberId).catch(() => {})}
+                    className="rounded px-2.5 py-1 font-medium cursor-pointer border bg-transparent"
+                    style={{ borderColor: 'var(--info-border)', color: 'var(--info-text)' }}
+                  >
+                    Decline
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
 
         <main className="flex-1 p-4 sm:p-6 max-w-[1440px] w-full mx-auto">
           <Outlet />

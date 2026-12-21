@@ -106,7 +106,11 @@ router.patch(
     });
     if (!anomaly) throw notFound('Price anomaly not found');
 
-    const beforeStatus = anomaly.reviewStatus;
+    const beforeState = {
+      reviewStatus: anomaly.reviewStatus,
+      reviewNotes: anomaly.reviewNotes || '',
+      dismissReason: anomaly.dismissReason || '',
+    };
     anomaly.reviewStatus = req.body.reviewStatus;
     anomaly.reviewNotes = req.body.notes;
     anomaly.dismissReason = req.body.dismissReason || '';
@@ -120,8 +124,12 @@ router.patch(
       entityType: 'price_anomaly',
       entityId: String(anomaly._id),
       action: `anomaly_${req.body.reviewStatus}`,
-      beforeState: { reviewStatus: beforeStatus },
-      afterState: { reviewStatus: anomaly.reviewStatus },
+      beforeState,
+      afterState: {
+        reviewStatus: anomaly.reviewStatus,
+        reviewNotes: anomaly.reviewNotes || '',
+        dismissReason: anomaly.dismissReason || '',
+      },
       correlationId: req.correlationId,
     });
 

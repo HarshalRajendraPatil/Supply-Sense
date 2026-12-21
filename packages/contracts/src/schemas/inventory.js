@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { AVAILABILITY_STATUSES, MOVEMENT_TYPES } from '../enums.js';
 import { objectIdSchema } from '../pagination.js';
+import { isValidCalendarDate } from './procurement.js';
 
 export const createMovementSchema = z.object({
   productId: objectIdSchema,
@@ -25,7 +26,7 @@ export const updateBalanceThresholdsSchema = z.object({
 export const recordSalesEntrySchema = z.object({
   productId: objectIdSchema,
   warehouseId: objectIdSchema,
-  date: z.string().min(8),
+  date: z.string().trim().min(8).refine(isValidCalendarDate, { message: 'Invalid date format' }),
   quantitySold: z.number().min(0),
   availabilityStatus: z.enum(AVAILABILITY_STATUSES).default('available'),
   sourceReference: z.string().trim().max(120).default('manual'),

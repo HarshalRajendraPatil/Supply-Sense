@@ -10,12 +10,15 @@ import {
   recommendationDecisionSchema,
 } from '@supplysense/contracts';
 import { OUTBOX_EVENT_TYPES, QUEUES } from '@supplysense/queue';
+import { escapeRegExp } from '@supplysense/utils';
 import { withTransaction } from '../../database/connection.js';
 import {
   ProcurementRecommendation,
+  Product,
   RecommendationApproval,
   Supplier,
   SupplierProduct,
+  Warehouse,
 } from '../../database/models/index.js';
 import { authenticate } from '../../middleware/auth.js';
 import { requirePermission } from '../../middleware/rbac.js';
@@ -25,7 +28,7 @@ import { createNotification } from '../../services/notification.service.js';
 import { enqueueJobWithOutbox, isQueueConfigured } from '../../services/queue.service.js';
 import { badRequest, notFound } from '../../utils/AppError.js';
 import { asyncHandler } from '../../utils/asyncHandler.js';
-import { buildPaginatedResponse } from '../../utils/pagination.js';
+import { buildPaginatedResponse, resolveSort } from '../../utils/pagination.js';
 import {
   createDraftPoFromRecommendation,
   ensureSupplierExists,
@@ -40,16 +43,61 @@ router.get(
   requirePermission(PERMISSIONS.RECOMMENDATIONS_READ),
   validate(paginationQuerySchema, 'query'),
   asyncHandler(async (req, res) => {
-    const { page, limit } = req.query;
+    const { page, limit, search, sortBy, sortOrder } = req.query;
     const filter = { organizationId: req.tenant.organizationId };
     if (req.query.status) filter.status = String(req.query.status);
+
+    if (search) {
+      const rx = new RegExp(escapeRegExp(search), 'i');
+      const [matchingProducts, matchingSuppliers, matchingWarehouses] = await Promise.all([
+        Product.find({
+          organizationId: req.tenant.organizationId,
+          $or: [{ sku: rx }, { canonicalName: rx }],
+        })
+          .select('_id')
+          .lean(),
+        Supplier.find({
+          organizationId: req.tenant.organizationId,
+          $or: [{ name: rx }, { code: rx }],
+        })
+          .select('_id')
+          .lean(),
+        Warehouse.find({
+          organizationId: req.tenant.organizationId,
+          $or: [{ name: rx }, { code: rx }],
+        })
+          .select('_id')
+          .lean(),
+      ]);
+      filter.$or = [
+        { rationale: rx },
+        { source: rx },
+        { status: rx },
+        ...(matchingProducts.length > 0
+          ? [{ productId: { $in: matchingProducts.map((p) => p._id) } }]
+          : []),
+        ...(matchingSuppliers.length > 0
+          ? [{ supplierId: { $in: matchingSuppliers.map((s) => s._id) } }]
+          : []),
+        ...(matchingWarehouses.length > 0
+          ? [{ warehouseId: { $in: matchingWarehouses.map((w) => w._id) } }]
+          : []),
+      ];
+    }
+
+    const sort = resolveSort(
+      sortBy,
+      sortOrder,
+      ['recommendedQuantity', 'estimatedCostMinor', 'status', 'source', 'createdAt'],
+      { createdAt: -1 },
+    );
 
     const [items, total] = await Promise.all([
       ProcurementRecommendation.find(filter)
         .populate('productId', 'sku canonicalName baseUnit')
         .populate('warehouseId', 'name code')
         .populate('supplierId', 'name code quotedLeadTimeDays')
-        .sort({ createdAt: -1 })
+        .sort(sort)
         .skip((page - 1) * limit)
         .limit(limit)
         .lean(),
@@ -118,7 +166,7 @@ router.post(
         title: `${created.length} New Purchase Recommendation(s)`,
         message: 'Rule-based reorder drafts are awaiting human review and approval.',
         link: '/procurement',
-        dedupeKey: `pending_recs:${new Date().toISOString().slice(0, 10)}`,
+        dedupeKey: `pending_recs:${new Date().toISOString()}`,
       });
     }
 
@@ -229,6 +277,9 @@ router.patch(
         rec.estimatedCostMinor = Math.round(
           rec.recommendedQuantity * offer.normalizedUnitPriceMinor,
         );
+        rec.currency = offer.currency || rec.currency;
+      } else if (req.body.supplierId) {
+        rec.estimatedCostMinor = 0;
       }
 
       rec.status = 'modified';
@@ -303,18 +354,22 @@ async function handleDecision(req, res, forcedDecision) {
       })
         .session(session)
         .lean();
-      if (supplier) {
-        draftPo = await createDraftPoFromRecommendation(
-          {
-            organizationId: req.tenant.organizationId,
-            recommendation: rec,
-            supplier,
-            userId: req.user.id,
-          },
-          session,
-        );
-        rec.createdPurchaseOrderId = draftPo._id;
+      if (!supplier) {
+        throw badRequest('Supplier for this recommendation no longer exists', 'SUPPLIER_NOT_FOUND');
       }
+      if (supplier.status === 'archived') {
+        throw badRequest('Cannot create a draft PO for an archived supplier', 'SUPPLIER_ARCHIVED');
+      }
+      draftPo = await createDraftPoFromRecommendation(
+        {
+          organizationId: req.tenant.organizationId,
+          recommendation: rec,
+          supplier,
+          userId: req.user.id,
+        },
+        session,
+      );
+      rec.createdPurchaseOrderId = draftPo._id;
     }
 
     await rec.save({ session });
@@ -381,12 +436,19 @@ router.post(
   asyncHandler((req, res) => handleDecision(req, res, 'deferred')),
 );
 
-// Keep schema import referenced cleanly for generic decision endpoint
 router.post(
   '/:id/decision',
   requirePermission(PERMISSIONS.RECOMMENDATIONS_APPROVE),
   validate(recommendationDecisionSchema),
-  asyncHandler((req, res) => handleDecision(req, res, req.body.decision)),
+  asyncHandler((req, res) => {
+    if (req.body.decision === 'modified') {
+      throw badRequest(
+        'Use PATCH /api/v1/recommendations/:id to modify quantity, supplier, or order date',
+        'USE_PATCH_FOR_MODIFY',
+      );
+    }
+    return handleDecision(req, res, req.body.decision);
+  }),
 );
 
 export default router;

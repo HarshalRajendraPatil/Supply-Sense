@@ -63,6 +63,7 @@ export const approveDocumentSchema = z.object({
   purchaseOrderId: objectIdSchema.nullable().optional(),
   currency: z.enum(CURRENCIES).optional(),
   notes: z.string().trim().max(1000).default(''),
+  extraction: updateExtractionSchema.optional(),
 });
 
 export const rejectDocumentSchema = z.object({

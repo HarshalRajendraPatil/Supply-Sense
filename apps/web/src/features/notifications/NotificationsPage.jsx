@@ -14,16 +14,20 @@ export function NotificationsPage() {
   const toast = useToast();
   const [items, setItems] = useState([]);
   const [unreadCount, setUnreadCount] = useState(0);
+  const [page, setPage] = useState(1);
+  const [unreadOnly, setUnreadOnly] = useState(false);
+  const [pagination, setPagination] = useState({ page: 1, limit: 20, total: 0, totalPages: 1 });
 
   const load = useCallback(async () => {
     try {
-      const res = await notificationsApi.list(50);
+      const res = await notificationsApi.list({ page, limit: 20, ...(unreadOnly ? { unreadOnly: 'true' } : {}) });
       setItems(res.items || []);
       setUnreadCount(res.unreadCount || 0);
+      if (res.pagination) setPagination(res.pagination);
     } catch (err) {
       toast.error(err.message);
     }
-  }, [toast]);
+  }, [page, unreadOnly, toast]);
 
   useEffect(() => {
     load();
@@ -56,12 +60,25 @@ export function NotificationsPage() {
         title="Notifications"
         subtitle={`${unreadCount} unread operational alert(s).`}
         actions={
-          unreadCount > 0 && (
-            <Button variant="secondary" onClick={markAll}>
-              <CheckCheck className="h-4 w-4" aria-hidden="true" />
-              Mark all read
-            </Button>
-          )
+          <div className="flex items-center gap-3">
+            <label className="inline-flex items-center gap-2 text-xs cursor-pointer" style={{ color: 'var(--text-secondary)' }}>
+              <input
+                type="checkbox"
+                checked={unreadOnly}
+                onChange={(e) => {
+                  setUnreadOnly(e.target.checked);
+                  setPage(1);
+                }}
+              />
+              Unread only
+            </label>
+            {unreadCount > 0 && (
+              <Button variant="secondary" onClick={markAll}>
+                <CheckCheck className="h-4 w-4" aria-hidden="true" />
+                Mark all read
+              </Button>
+            )}
+          </div>
         }
       />
       <div className="space-y-3">
@@ -99,8 +116,21 @@ export function NotificationsPage() {
         ))}
         {items.length === 0 && (
           <Card className="p-10 text-center text-sm" style={{ color: 'var(--text-muted)' }}>
-            You are all caught up. No notifications yet.
+            {unreadOnly ? 'No unread notifications.' : 'You are all caught up. No notifications yet.'}
           </Card>
+        )}
+        {pagination.totalPages > 1 && (
+          <div className="flex items-center justify-between pt-2 text-xs" style={{ color: 'var(--text-muted)' }}>
+            <span>Page {pagination.page} of {pagination.totalPages} ({pagination.total} total)</span>
+            <div className="flex items-center gap-2">
+              <Button size="sm" variant="secondary" disabled={pagination.page <= 1} onClick={() => setPage((p) => Math.max(1, p - 1))}>
+                Prev
+              </Button>
+              <Button size="sm" variant="secondary" disabled={pagination.page >= pagination.totalPages} onClick={() => setPage((p) => p + 1)}>
+                Next
+              </Button>
+            </div>
+          </div>
         )}
       </div>
     </div>

@@ -12,7 +12,7 @@ export function calculateInventoryPosition({
   incomingQuantity = 0,
   reservedQuantity = 0,
 }) {
-  return Number(onHandQuantity) + Number(incomingQuantity) - Number(reservedQuantity);
+  return Number((Number(onHandQuantity) + Number(incomingQuantity) - Number(reservedQuantity)).toFixed(4));
 }
 
 /**
@@ -23,7 +23,7 @@ export function calculateInventoryPosition({
  * @returns {number}
  */
 export function calculateAvailableToPromise({ onHandQuantity = 0, reservedQuantity = 0 }) {
-  return Math.max(0, Number(onHandQuantity) - Number(reservedQuantity));
+  return Math.max(0, Number((Number(onHandQuantity) - Number(reservedQuantity)).toFixed(4)));
 }
 
 /**

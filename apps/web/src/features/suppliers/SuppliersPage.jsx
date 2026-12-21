@@ -1,14 +1,17 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { Pencil, Plus, RefreshCw, Scale, Search } from 'lucide-react';
 import { PERMISSIONS } from '@supplysense/contracts';
 import { productsApi, suppliersApi } from '../../api/endpoints.js';
 import { useAuth } from '../../context/AuthContext.jsx';
 import { useToast } from '../../context/ToastContext.jsx';
+import { useDebounce } from '../../hooks/useDebounce.js';
 import { useDocumentTitle } from '../../hooks/useDocumentTitle.js';
 import { formatCurrency, formatDate } from '../../utils/format.js';
 import { Button, Card, DataTable, Field, Modal, PageHeader, Select, StatusBadge, Input } from '../../components/ui/index.js';
 import { SupplierFormModal } from './SupplierFormModal.jsx';
+
+const EMPTY_PAG = { page: 1, limit: 10, total: 0, totalPages: 1, hasNextPage: false, hasPreviousPage: false };
 
 export function SuppliersPage() {
   useDocumentTitle('Suppliers');
@@ -17,9 +20,15 @@ export function SuppliersPage() {
   const { organization, can } = useAuth();
   const toast = useToast();
   const [suppliers, setSuppliers] = useState([]);
+  const [pagination, setPagination] = useState(EMPTY_PAG);
   const [products, setProducts] = useState([]);
   const [search, setSearch] = useState('');
+  const debouncedSearch = useDebounce(search, 250);
   const [showArchived, setShowArchived] = useState(false);
+  const [sortBy, setSortBy] = useState('name');
+  const [sortOrder, setSortOrder] = useState('asc');
+  const [page, setPage] = useState(1);
+  const [limit, setLimit] = useState(10);
 
   const [formOpen, setFormOpen] = useState(false);
   const [editingSupplier, setEditingSupplier] = useState(null);
@@ -28,25 +37,31 @@ export function SuppliersPage() {
   const [comparison, setComparison] = useState([]);
   const [selectedSupplier, setSelectedSupplier] = useState(null);
 
+  const reqSeqRef = useRef(0);
   const loadData = useCallback(async () => {
+    const reqId = ++reqSeqRef.current;
     try {
       const [sRes, pRes] = await Promise.all([
         suppliersApi.list({
-          limit: 100,
-          ...(search ? { search } : {}),
+          page,
+          limit,
+          sortBy,
+          sortOrder,
+          ...(debouncedSearch ? { search: debouncedSearch } : {}),
           ...(showArchived ? { includeArchived: 'true' } : {}),
         }),
         productsApi.list({ limit: 100 }),
       ]);
+      if (reqId !== reqSeqRef.current) return;
       setSuppliers(sRes.items || []);
+      if (sRes.pagination) setPagination(sRes.pagination);
       setProducts(pRes.items || []);
-      if (!compareProductId && pRes.items?.[0]) {
-        setCompareProductId(pRes.items[0].id);
-      }
+      setCompareProductId((curr) => curr || pRes.items?.[0]?.id || '');
     } catch (err) {
+      if (reqId !== reqSeqRef.current) return;
       toast.error(err.message);
     }
-  }, [search, showArchived, toast, compareProductId]);
+  }, [page, limit, sortBy, sortOrder, debouncedSearch, showArchived, toast]);
 
   useEffect(() => {
     loadData();
@@ -136,11 +151,27 @@ export function SuppliersPage() {
       <search className="block mb-4">
         <Card className="p-3.5 flex flex-col sm:flex-row sm:items-center gap-3 justify-between">
           <div className="relative flex-1 max-w-md">
-            <Search className="h-4 w-4 absolute left-3 top-1/2 -translate-y-1/2" style={{ color: 'var(--text-muted)' }} aria-hidden="true" />
-            <Input aria-label="Search suppliers" placeholder="Search supplier name, code, or contact..." value={search} onChange={(e) => setSearch(e.target.value)} className="pl-9" />
+            <Search className="h-4 w-4 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" style={{ color: 'var(--text-muted)' }} aria-hidden="true" />
+            <Input
+              aria-label="Search suppliers"
+              placeholder="Search supplier name, code, or contact..."
+              value={search}
+              onChange={(e) => {
+                setSearch(e.target.value);
+                setPage(1);
+              }}
+              className="pl-9"
+            />
           </div>
           <label className="inline-flex items-center gap-2 text-xs cursor-pointer" style={{ color: 'var(--text-secondary)' }}>
-            <input type="checkbox" checked={showArchived} onChange={(e) => setShowArchived(e.target.checked)} />
+            <input
+              type="checkbox"
+              checked={showArchived}
+              onChange={(e) => {
+                setShowArchived(e.target.checked);
+                setPage(1);
+              }}
+            />
             Show archived suppliers
           </label>
         </Card>
@@ -148,6 +179,21 @@ export function SuppliersPage() {
 
       <DataTable
         caption="Suppliers and historical delivery performance"
+        serverMode
+        searchable={false}
+        pagination={pagination}
+        onPageChange={setPage}
+        onPageSizeChange={(nextLimit) => {
+          setLimit(nextLimit);
+          setPage(1);
+        }}
+        sortBy={sortBy}
+        sortOrder={sortOrder}
+        onSortChange={(nextKey, nextOrder) => {
+          setSortBy(nextKey || 'name');
+          setSortOrder(nextOrder || 'asc');
+          setPage(1);
+        }}
         columns={[
           {
             key: 'name',
@@ -160,22 +206,24 @@ export function SuppliersPage() {
             ),
           },
           { key: 'quotedLeadTimeDays', label: 'Lead Time', align: 'right', render: (r) => `${r.quotedLeadTimeDays}d` },
-          { key: 'orders', label: 'Deliveries', align: 'right', render: (r) => r.metrics?.deliveredOrders ?? 0 },
+          { key: 'orders', label: 'Deliveries', align: 'right', sortable: false, render: (r) => r.metrics?.deliveredOrders ?? 0 },
           {
             key: 'lateRate',
             label: 'Late %',
             align: 'right',
+            sortable: false,
             render: (r) =>
               r.metrics?.lateDeliveryRate !== null && r.metrics?.lateDeliveryRate !== undefined
                 ? `${Math.round(r.metrics.lateDeliveryRate * 100)}%`
                 : '—',
           },
-          { key: 'risk', label: 'Delivery Risk', render: (r) => <StatusBadge status={deriveRiskBadge(r.metrics)} /> },
+          { key: 'risk', label: 'Delivery Risk', sortable: false, render: (r) => <StatusBadge status={deriveRiskBadge(r.metrics)} /> },
           { key: 'status', label: 'Status', render: (r) => <StatusBadge status={r.status} /> },
           {
             key: 'actions',
             label: 'Actions',
             align: 'right',
+            sortable: false,
             render: (r) =>
               can(PERMISSIONS.SUPPLIERS_WRITE) ? (
                 <Button size="sm" variant="ghost" onClick={() => { setEditingSupplier(r); setFormOpen(true); }} aria-label={`Edit ${r.name}`}>
@@ -235,10 +283,13 @@ export function SuppliersPage() {
               <h2 className="text-sm font-semibold mb-2">Products Supplied</h2>
               <DataTable
                 caption="Products offered by supplier"
+                compact
+                defaultPageSize={5}
+                searchPlaceholder="Search offered products..."
                 columns={[
-                  { key: 'sku', label: 'SKU', render: (r) => <span className="font-mono-data text-xs">{r.product?.sku}</span> },
-                  { key: 'name', label: 'Product', render: (r) => r.supplierProductName },
-                  { key: 'price', label: 'Normalized Unit Price', align: 'right', render: (r) => formatCurrency(r.normalizedUnitPriceMinor, r.currency) },
+                  { key: 'sku', label: 'SKU', sortValue: (r) => r.product?.sku || '', render: (r) => <span className="font-mono-data text-xs">{r.product?.sku}</span> },
+                  { key: 'name', label: 'Product', sortValue: (r) => r.supplierProductName || '', render: (r) => r.supplierProductName },
+                  { key: 'price', label: 'Normalized Unit Price', align: 'right', sortValue: (r) => r.normalizedUnitPriceMinor ?? 0, render: (r) => formatCurrency(r.normalizedUnitPriceMinor, r.currency) },
                   { key: 'moq', label: 'MOQ', align: 'right' },
                   { key: 'leadTimeDays', label: 'Lead Time', align: 'right', render: (r) => `${r.leadTimeDays}d` },
                 ]}
@@ -250,6 +301,9 @@ export function SuppliersPage() {
               <h2 className="text-sm font-semibold mb-2">Recent Purchase Orders</h2>
               <DataTable
                 caption="Recent purchase orders for supplier"
+                compact
+                defaultPageSize={5}
+                searchPlaceholder="Search recent POs..."
                 columns={[
                   { key: 'orderNumber', label: 'PO #', render: (r) => <span className="font-mono-data text-xs">{r.orderNumber}</span> },
                   { key: 'orderDate', label: 'Ordered', render: (r) => formatDate(r.orderDate, organization?.timezone) },
@@ -265,6 +319,9 @@ export function SuppliersPage() {
               <h2 className="text-sm font-semibold mb-2">Recent Deliveries</h2>
               <DataTable
                 caption="Recent deliveries for supplier"
+                compact
+                defaultPageSize={5}
+                searchPlaceholder="Search recent deliveries..."
                 columns={[
                   { key: 'promisedDeliveryDate', label: 'Promised', render: (r) => formatDate(r.promisedDeliveryDate, organization?.timezone) },
                   { key: 'actualDeliveryDate', label: 'Actual', render: (r) => formatDate(r.actualDeliveryDate, organization?.timezone) },
@@ -288,13 +345,16 @@ export function SuppliersPage() {
           </Field>
           <DataTable
             caption="Supplier comparison for selected SKU"
+            compact
+            defaultPageSize={5}
+            searchPlaceholder="Search suppliers..."
             rowKey={(r) => r.offerId}
             columns={[
-              { key: 'supplier', label: 'Supplier', render: (r) => r.supplier?.name || '—' },
+              { key: 'supplier', label: 'Supplier', sortValue: (r) => r.supplier?.name || '', render: (r) => r.supplier?.name || '—' },
               { key: 'normalizedUnitPriceMinor', label: 'Unit Price (Norm.)', align: 'right', render: (r) => formatCurrency(r.normalizedUnitPriceMinor, r.currency) },
               { key: 'leadTimeDays', label: 'Lead Time', align: 'right', render: (r) => `${r.leadTimeDays}d` },
               { key: 'moq', label: 'MOQ', align: 'right' },
-              { key: 'risk', label: 'Delivery Risk', render: (r) => <StatusBadge status={r.risk?.riskCategory || 'insufficient_data'} /> },
+              { key: 'risk', label: 'Delivery Risk', sortValue: (r) => r.risk?.riskCategory || 'insufficient_data', render: (r) => <StatusBadge status={r.risk?.riskCategory || 'insufficient_data'} /> },
             ]}
             rows={comparison}
             emptyMessage="No supplier offers exist for this product yet."

@@ -23,18 +23,28 @@ const envSchema = z.object({
     .enum(['true', 'false'])
     .optional()
     .transform((v) => v === 'true'),
-  STORAGE_DRIVER: z.enum(['local']).default('local'),
+  STORAGE_DRIVER: z.enum(['local', 's3']).default('local'),
   LOCAL_STORAGE_DIR: z.string().default('./storage'),
   STORAGE_SIGNING_SECRET: z
     .string()
     .min(16)
     .default('dev-only-storage-signing-secret-change-in-prod'),
+  S3_BUCKET: z.string().trim().min(1).optional(),
+  S3_REGION: z.string().trim().min(1).optional(),
+  S3_ENDPOINT: z.string().trim().min(1).optional(),
+  S3_ACCESS_KEY_ID: z.string().trim().min(1).optional(),
+  S3_SECRET_ACCESS_KEY: z.string().trim().min(1).optional(),
+  S3_FORCE_PATH_STYLE: z
+    .enum(['true', 'false'])
+    .optional()
+    .transform((v) => (v === undefined ? undefined : v === 'true')),
+  S3_PRESIGN_EXPIRES_SECONDS: z.coerce.number().int().min(60).max(3600).default(600),
   MAX_UPLOAD_SIZE_MB: z.coerce.number().int().min(1).max(100).default(15),
   LOG_LEVEL: z.enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent']).default('info'),
   ALLOW_DEV_RESET_TOKEN_RESPONSE: z
     .enum(['true', 'false'])
     .optional()
-    .transform((v) => v === 'true'),
+    .transform((v) => (v === undefined ? undefined : v === 'true')),
   LATE_DELIVERY_GRACE_DAYS: z.coerce.number().int().min(0).max(30).default(0),
 });
 
@@ -47,14 +57,26 @@ if (!parsed.success) {
 const data = parsed.data;
 
 if (data.NODE_ENV === 'production') {
-  if (data.JWT_ACCESS_SECRET.startsWith('dev-only-')) {
+  const isWorker = process.env.SUPPLYSENSE_SERVICE === 'worker';
+  if (!isWorker && data.JWT_ACCESS_SECRET.startsWith('dev-only-')) {
     throw new Error('JWT_ACCESS_SECRET must be set to a strong secret in production');
   }
-  if (data.STORAGE_SIGNING_SECRET.startsWith('dev-only-')) {
+  if (!isWorker && data.STORAGE_SIGNING_SECRET.startsWith('dev-only-')) {
     throw new Error('STORAGE_SIGNING_SECRET must be set to a strong secret in production');
   }
   if (!data.MONGODB_URI) {
     throw new Error('MONGODB_URI is required in production');
+  }
+}
+
+if (data.STORAGE_DRIVER === 's3') {
+  const missingS3 = [
+    !data.S3_BUCKET && 'S3_BUCKET',
+    !data.S3_ACCESS_KEY_ID && 'S3_ACCESS_KEY_ID',
+    !data.S3_SECRET_ACCESS_KEY && 'S3_SECRET_ACCESS_KEY',
+  ].filter(Boolean);
+  if (missingS3.length > 0) {
+    throw new Error(`STORAGE_DRIVER=s3 requires environment variables: ${missingS3.join(', ')}`);
   }
 }
 
@@ -63,9 +85,21 @@ export const env = Object.freeze({
   isProduction: data.NODE_ENV === 'production',
   isTest: data.NODE_ENV === 'test',
   queueConfigured: Boolean(data.REDIS_URL),
+  storageConfigured:
+    data.STORAGE_DRIVER === 'local' ||
+    Boolean(data.S3_BUCKET && data.S3_ACCESS_KEY_ID && data.S3_SECRET_ACCESS_KEY),
+  s3Config: Object.freeze({
+    bucket: data.S3_BUCKET,
+    region: data.S3_REGION,
+    endpoint: data.S3_ENDPOINT,
+    accessKeyId: data.S3_ACCESS_KEY_ID,
+    secretAccessKey: data.S3_SECRET_ACCESS_KEY,
+    forcePathStyle: data.S3_FORCE_PATH_STYLE,
+    presignExpiresSeconds: data.S3_PRESIGN_EXPIRES_SECONDS,
+  }),
   cookieSecure: data.NODE_ENV === 'production' ? true : Boolean(data.COOKIE_SECURE),
   maxUploadBytes: data.MAX_UPLOAD_SIZE_MB * 1024 * 1024,
   frontendOrigins: data.FRONTEND_ORIGIN.split(',').map((o) => o.trim()).filter(Boolean),
   allowDevResetToken:
-    data.NODE_ENV !== 'production' && (data.ALLOW_DEV_RESET_TOKEN_RESPONSE ?? true),
+    ['development', 'test'].includes(data.NODE_ENV) && (data.ALLOW_DEV_RESET_TOKEN_RESPONSE ?? true),
 });

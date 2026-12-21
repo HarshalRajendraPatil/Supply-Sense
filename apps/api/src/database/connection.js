@@ -8,16 +8,16 @@ mongoose.set('strictQuery', true);
  * Connects Mongoose to MongoDB (Atlas or configured replica-set URI).
  * @param {string} [uri]
  */
-export async function connectDatabase(uri = env.MONGODB_URI) {
+export async function connectDatabase(uri = env.MONGODB_URI, dbName = env.MONGODB_DB_NAME) {
   if (!uri) {
     throw new Error('MONGODB_URI is not configured. Please set it in apps/api/.env');
   }
   await mongoose.connect(uri, {
-    dbName: env.MONGODB_DB_NAME,
+    dbName,
     autoIndex: !env.isProduction,
     serverSelectionTimeoutMS: 10000,
   });
-  logger.info({ dbName: env.MONGODB_DB_NAME }, 'MongoDB connected');
+  logger.info({ dbName }, 'MongoDB connected');
   return mongoose.connection;
 }
 

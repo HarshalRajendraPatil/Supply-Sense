@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { Plus, Trash2 } from 'lucide-react';
 import { CURRENCIES, PRODUCT_UNITS } from '@supplysense/contracts';
 import { fromMinorUnits, toMinorUnits } from '@supplysense/utils';
 import { productsApi } from '../../api/endpoints.js';
@@ -22,8 +23,64 @@ const EMPTY_FORM = (currency) => ({
   status: 'active',
 });
 
+function makeSpecRow(key = '', value = '', type = 'string') {
+  return {
+    id: `spec-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+    key,
+    type,
+    value,
+  };
+}
+
+function hydrateSpecRows(specifications) {
+  if (!specifications || typeof specifications !== 'object' || Array.isArray(specifications)) {
+    return [];
+  }
+  return Object.entries(specifications).map(([k, v]) => {
+    if (typeof v === 'boolean') return makeSpecRow(k, v ? 'true' : 'false', 'boolean');
+    if (typeof v === 'number') return makeSpecRow(k, String(v), 'number');
+    return makeSpecRow(k, v == null ? '' : String(v), 'string');
+  });
+}
+
+function buildSpecificationsPayload(rows) {
+  const result = {};
+  const seen = new Set();
+
+  for (const row of rows) {
+    const key = String(row.key || '').trim();
+    const rawVal = String(row.value ?? '');
+    if (!key && rawVal.trim() === '') continue;
+    if (!key) {
+      return { error: 'Each specification row with a value must have a key name.' };
+    }
+    if (key.startsWith('$') || key.includes('.')) {
+      return { error: `Specification key "${key}" cannot start with "$" or contain ".".` };
+    }
+    if (seen.has(key)) {
+      return { error: `Duplicate specification key "${key}". Each key must be unique.` };
+    }
+    seen.add(key);
+
+    if (row.type === 'number') {
+      const num = Number(rawVal);
+      if (rawVal.trim() === '' || !Number.isFinite(num)) {
+        return { error: `Specification "${key}" must be a valid number.` };
+      }
+      result[key] = num;
+    } else if (row.type === 'boolean') {
+      result[key] = rawVal === 'true';
+    } else {
+      result[key] = rawVal.trim();
+    }
+  }
+
+  return { specifications: result };
+}
+
 /**
- * Reusable modal for both creating and editing canonical products.
+ * Reusable modal for both creating and editing canonical products,
+ * including optional typed key-value specifications.
  */
 export function ProductFormModal({ open, onClose, product = null, onSuccess }) {
   const { organization } = useAuth();
@@ -32,10 +89,13 @@ export function ProductFormModal({ open, onClose, product = null, onSuccess }) {
   const defaultCurrency = organization?.defaultCurrency || 'INR';
 
   const [form, setForm] = useState(() => EMPTY_FORM(defaultCurrency));
+  const [specRows, setSpecRows] = useState([]);
+  const [specError, setSpecError] = useState('');
   const [submitting, setSubmitting] = useState(false);
 
   useEffect(() => {
     if (!open) return;
+    setSpecError('');
     if (product) {
       setForm({
         sku: product.sku || '',
@@ -55,15 +115,38 @@ export function ProductFormModal({ open, onClose, product = null, onSuccess }) {
         currency: product.currency || defaultCurrency,
         status: product.status || 'active',
       });
+      setSpecRows(hydrateSpecRows(product.specifications));
     } else {
       setForm(EMPTY_FORM(defaultCurrency));
+      setSpecRows([]);
     }
   }, [open, product, defaultCurrency]);
 
   const set = (key) => (e) => setForm((prev) => ({ ...prev, [key]: e.target.value }));
 
+  function updateSpecRow(id, patch) {
+    setSpecError('');
+    setSpecRows((prev) => prev.map((r) => (r.id === id ? { ...r, ...patch } : r)));
+  }
+
+  function addSpecRow() {
+    setSpecError('');
+    setSpecRows((prev) => [...prev, makeSpecRow()]);
+  }
+
+  function removeSpecRow(id) {
+    setSpecError('');
+    setSpecRows((prev) => prev.filter((r) => r.id !== id));
+  }
+
   async function handleSubmit(e) {
     e.preventDefault();
+    const { specifications, error } = buildSpecificationsPayload(specRows);
+    if (error) {
+      setSpecError(error);
+      return;
+    }
+
     setSubmitting(true);
     try {
       const payload = {
@@ -73,6 +156,7 @@ export function ProductFormModal({ open, onClose, product = null, onSuccess }) {
         brand: form.brand,
         modelNumber: form.modelNumber,
         description: form.description,
+        specifications,
         baseUnit: form.baseUnit,
         defaultReorderPoint: Number(form.defaultReorderPoint || 0),
         defaultSafetyStock: Number(form.defaultSafetyStock || 0),
@@ -99,7 +183,7 @@ export function ProductFormModal({ open, onClose, product = null, onSuccess }) {
   }
 
   return (
-    <Modal open={open} onClose={onClose} title={isEditing ? `Edit Product: ${product.sku}` : 'Add Canonical Product'}>
+    <Modal open={open} onClose={onClose} title={isEditing ? `Edit Product: ${product.sku}` : 'Add Canonical Product'} size="lg">
       <form onSubmit={handleSubmit} className="space-y-4">
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
           <Field label="SKU" htmlFor="pf-sku" required>
@@ -124,8 +208,108 @@ export function ProductFormModal({ open, onClose, product = null, onSuccess }) {
         </div>
 
         <Field label="Description" htmlFor="pf-desc">
-          <Textarea id="pf-desc" rows={2} value={form.description} onChange={set('description')} placeholder="Optional specs or notes" />
+          <Textarea id="pf-desc" rows={2} value={form.description} onChange={set('description')} placeholder="Optional product summary or notes" />
         </Field>
+
+        {/* Optional Specifications Editor */}
+        <div
+          className="rounded-lg border p-3.5 space-y-3"
+          style={{ borderColor: 'var(--border-subtle)', background: 'var(--bg-subtle)' }}
+        >
+          <div className="flex items-center justify-between gap-2 flex-wrap">
+            <div>
+              <h2 className="text-sm font-medium m-0" style={{ color: 'var(--text-primary)' }}>
+                Specifications <span className="text-xs font-normal" style={{ color: 'var(--text-muted)' }}>(optional)</span>
+              </h2>
+              <p className="text-xs m-0 mt-0.5" style={{ color: 'var(--text-muted)' }}>
+                Add technical attributes such as grade, voltage, material, or warranty months.
+              </p>
+            </div>
+            <Button type="button" size="sm" variant="secondary" onClick={addSpecRow}>
+              <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+              Add Specification
+            </Button>
+          </div>
+
+          {specRows.length === 0 ? (
+            <p className="text-xs m-0 py-1" style={{ color: 'var(--text-muted)' }}>
+              No specifications added yet.
+            </p>
+          ) : (
+            <div className="space-y-2">
+              {specRows.map((row, idx) => (
+                <div key={row.id} className="grid grid-cols-1 sm:grid-cols-[1fr_120px_1fr_auto] gap-2 items-end">
+                  <Field label={idx === 0 ? 'Key' : undefined} htmlFor={`pf-spec-key-${idx}`}>
+                    <Input
+                      id={`pf-spec-key-${idx}`}
+                      aria-label={`Specification key ${idx + 1}`}
+                      value={row.key}
+                      onChange={(e) => updateSpecRow(row.id, { key: e.target.value })}
+                      placeholder="e.g. voltage"
+                    />
+                  </Field>
+                  <Field label={idx === 0 ? 'Type' : undefined} htmlFor={`pf-spec-type-${idx}`}>
+                    <Select
+                      id={`pf-spec-type-${idx}`}
+                      aria-label={`Specification type ${idx + 1}`}
+                      value={row.type}
+                      onChange={(e) => {
+                        const nextType = e.target.value;
+                        updateSpecRow(row.id, {
+                          type: nextType,
+                          value: nextType === 'boolean' ? 'true' : row.type === 'boolean' ? '' : row.value,
+                        });
+                      }}
+                    >
+                      <option value="string">Text</option>
+                      <option value="number">Number</option>
+                      <option value="boolean">Yes / No</option>
+                    </Select>
+                  </Field>
+                  <Field label={idx === 0 ? 'Value' : undefined} htmlFor={`pf-spec-val-${idx}`}>
+                    {row.type === 'boolean' ? (
+                      <Select
+                        id={`pf-spec-val-${idx}`}
+                        aria-label={`Specification value ${idx + 1}`}
+                        value={row.value}
+                        onChange={(e) => updateSpecRow(row.id, { value: e.target.value })}
+                      >
+                        <option value="true">Yes (true)</option>
+                        <option value="false">No (false)</option>
+                      </Select>
+                    ) : (
+                      <Input
+                        id={`pf-spec-val-${idx}`}
+                        aria-label={`Specification value ${idx + 1}`}
+                        type={row.type === 'number' ? 'number' : 'text'}
+                        step={row.type === 'number' ? 'any' : undefined}
+                        value={row.value}
+                        onChange={(e) => updateSpecRow(row.id, { value: e.target.value })}
+                        placeholder={row.type === 'number' ? 'e.g. 24' : 'e.g. Industrial'}
+                      />
+                    )}
+                  </Field>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="ghost"
+                    onClick={() => removeSpecRow(row.id)}
+                    aria-label={`Remove specification ${idx + 1}`}
+                    className="h-[40px]"
+                  >
+                    <Trash2 className="h-4 w-4" style={{ color: 'var(--danger-text)' }} aria-hidden="true" />
+                  </Button>
+                </div>
+              ))}
+            </div>
+          )}
+
+          {specError && (
+            <p role="alert" className="text-xs font-medium m-0" style={{ color: 'var(--danger-text)' }}>
+              {specError}
+            </p>
+          )}
+        </div>
 
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
           <Field label="Base Unit" htmlFor="pf-unit">
@@ -134,7 +318,7 @@ export function ProductFormModal({ open, onClose, product = null, onSuccess }) {
             </Select>
           </Field>
           <Field label="Standard Cost" htmlFor="pf-cost">
-            <Input id="pf-cost" type="number" step="0.01" min="0" value={form.costMajor} onChange={set('costMajor')} />
+            <Input id="pf-cost" type="number" step={form.currency === 'JPY' ? '1' : '0.01'} min="0" value={form.costMajor} onChange={set('costMajor')} />
           </Field>
           <Field label="Currency" htmlFor="pf-cur">
             <Select id="pf-cur" value={form.currency} onChange={set('currency')}>

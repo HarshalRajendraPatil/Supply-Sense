@@ -207,7 +207,9 @@ async function run() {
     process.env.API_PUBLIC_URL = API_ORIGIN;
     process.env.COOKIE_SECURE = 'false';
     process.env.PORT = String(API_PORT);
+    process.env.STORAGE_DRIVER = 'local';
     process.env.LOCAL_STORAGE_DIR = STORAGE_DIR;
+    process.env.RATE_LIMIT_PREFIX = `e2e-${Date.now()}`;
     process.env.JWT_ACCESS_SECRET = 'e2e-ephemeral-access-secret-key-min-32-chars-ok';
     process.env.STORAGE_SIGNING_SECRET = 'e2e-ephemeral-storage-secret-key-min-32-chars-ok';
     process.env.LOG_LEVEL = 'warn';
@@ -216,6 +218,7 @@ async function run() {
     await runNodeScript(path.join(ROOT, 'apps/api/scripts/seed.js'), {
       MONGODB_URI: mongoUri,
       MONGODB_DB_NAME: 'supplysense_e2e',
+      STORAGE_DRIVER: 'local',
       LOCAL_STORAGE_DIR: STORAGE_DIR,
     });
 
@@ -690,20 +693,115 @@ async function run() {
     });
     if (delPoVal) {
       await page.locator('#del-po').selectOption(delPoVal);
-      await page.fill('#del-qty', '1');
+      await page.waitForSelector('#del-qty-0', { timeout: 5000 });
+      // Verify all PO products shown and NO global catalog product select exists
+      const delRowCount = await page.locator('dialog[open] tbody tr').count();
+      const hasLegacyProdSelect = await page.locator('#del-prod').count();
+      if (delRowCount === 2 && hasLegacyProdSelect === 0) {
+        pass('RecordDeliveryModal shows only the 2 ordered PO products');
+      } else {
+        fail('RecordDeliveryModal product constraint mismatch', `rows=${delRowCount}, legacySelect=${hasLegacyProdSelect}`);
+      }
+      await page.fill('#del-qty-0', '1');
+      await page.fill('#del-qty-1', '0');
       await page.getByRole('button', { name: 'Save Delivery' }).click();
       await page.waitForSelector('dialog[open]', { state: 'detached', timeout: 7000 });
       await waitForPageSettled(page);
+
+      // Edit the partial delivery from Deliveries tab and verify single record persists
       await page.getByRole('tab', { name: /Deliveries/i }).click();
       await waitForPageSettled(page);
+      const poDeliveryRows = page.locator('table tbody tr', { hasText: 'PO-E2E-MULTI-01' });
+      const initialCount = await poDeliveryRows.count();
+      await poDeliveryRows.first().getByRole('button', { name: 'Edit' }).click();
+      await page.waitForSelector('dialog[open]', { timeout: 5000 });
+      await page.waitForSelector('#del-qty-0', { timeout: 5000 });
+      await page.getByRole('button', { name: 'Set All to Ordered' }).click();
+      await page.getByRole('button', { name: 'Update Delivery' }).click();
+      await page.waitForSelector('dialog[open]', { state: 'detached', timeout: 7000 });
+      await waitForPageSettled(page);
+
+      const finalCount = await page.locator('table tbody tr', { hasText: 'PO-E2E-MULTI-01' }).count();
+      if (initialCount === 1 && finalCount === 1) {
+        pass('Partial delivery edited in place — strictly 1 Delivery record for PO-E2E-MULTI-01');
+      } else {
+        fail('Duplicate delivery records detected', `initial=${initialCount}, final=${finalCount}`);
+      }
+
+      // Open PO detail modal -> verify item delivery statuses + archive + restore
       await page.locator('table tbody tr', { hasText: 'PO-E2E-MULTI-01' }).first().getByRole('button', { name: 'PO-E2E-MULTI-01' }).click();
       await page.waitForSelector('dialog[open]', { timeout: 5000 });
-      await page.keyboard.press('Escape');
-      pass('Partial delivery recorded & PO # deep-link opened PO Detail modal');
+      const completedPoDlg = await page.locator('dialog[open]').innerText();
+      if (completedPoDlg.toUpperCase().includes('DELIVERY STATUS') && completedPoDlg.toUpperCase().includes('RECEIVED')) {
+        pass('PO Detail modal displays per-item Delivery Status & Archive PO button');
+      } else {
+        fail('PO Detail modal missing item delivery status', completedPoDlg.slice(0, 300));
+      }
+      await page.getByRole('button', { name: 'Archive PO' }).click();
+      await page.waitForSelector('dialog[open]', { state: 'detached', timeout: 7000 });
+      await waitForPageSettled(page);
+
+      await page.getByRole('tab', { name: /Purchase Orders/i }).click();
+      await waitForPageSettled(page);
+      const hiddenArchived = await page.locator('table tbody tr', { hasText: 'PO-E2E-MULTI-01' }).count();
+      await page.getByLabel('Show archived POs').check();
+      await waitForPageSettled(page);
+      const shownArchived = await page.locator('table tbody tr', { hasText: 'PO-E2E-MULTI-01' }).count();
+      if (hiddenArchived === 0 && shownArchived === 1) {
+        pass('Completed PO archived, hidden by default, and visible when Show archived POs checked');
+      } else {
+        fail('PO archive filter check failed', `hidden=${hiddenArchived}, shown=${shownArchived}`);
+      }
     } else {
       fail('Confirmed PO-E2E-MULTI-01 missing from RecordDeliveryModal dropdown');
       await page.keyboard.press('Escape');
     }
+
+    // 7c. Verify Product Specifications + Audit Logs search/filter/diff
+    await page.goto(`${WEB_ORIGIN}/products`, { waitUntil: 'networkidle' });
+    await waitForPageSettled(page);
+    await page.getByRole('button', { name: 'Add Product' }).click();
+    await page.waitForSelector('dialog[open]', { timeout: 5000 });
+    await page.fill('#pf-sku', 'SPEC-E2E-01');
+    await page.fill('#pf-name', 'Spec Valve E2E');
+    await page.getByRole('button', { name: 'Add Specification' }).click();
+    await page.fill('#pf-spec-key-0', 'voltage');
+    await page.fill('#pf-spec-val-0', '24V');
+    await page.getByRole('button', { name: 'Save Product' }).click();
+    await page.waitForSelector('dialog[open]', { state: 'detached', timeout: 7000 });
+    await waitForPageSettled(page);
+    await page.getByLabel('Search products').fill('SPEC-E2E-01');
+    await page.waitForTimeout(450);
+    await waitForPageSettled(page);
+    await page.getByRole('button', { name: 'SPEC-E2E-01', exact: true }).click();
+    await page.waitForSelector('dialog[open]', { timeout: 5000 });
+    await page.locator('dialog[open]').getByText('voltage').waitFor({ timeout: 5000 }).catch(() => {});
+    await waitForPageSettled(page);
+    const specModalText = await page.locator('dialog[open]').innerText();
+    if (specModalText.includes('voltage') && specModalText.includes('24V')) {
+      pass('Product specifications added and displayed in ProductDetailModal');
+    } else {
+      fail('Product specifications missing in ProductDetailModal', specModalText.slice(0, 300));
+    }
+    await page.keyboard.press('Escape');
+
+    await page.goto(`${WEB_ORIGIN}/settings`, { waitUntil: 'networkidle' });
+    await waitForPageSettled(page);
+    await page.getByRole('tab', { name: /Audit Logs/i }).click();
+    await waitForPageSettled(page);
+    await page.getByLabel('Search audit logs').fill('SPEC-E2E-01');
+    await page.waitForTimeout(450);
+    await waitForPageSettled(page);
+    await page.locator('table tbody tr').first().getByRole('button', { name: 'Diff' }).click();
+    await page.waitForSelector('dialog[open]', { timeout: 5000 });
+    await page.locator('dialog[open]').getByLabel('Audit entry field changes search').fill('voltage');
+    const auditDlgText = await page.locator('dialog[open]').innerText();
+    if (auditDlgText.includes('specifications.voltage') && auditDlgText.includes('24V')) {
+      pass('Audit Logs search & Diff modal display exact specification changes');
+    } else {
+      fail('Audit Logs diff modal missing spec change', auditDlgText.slice(0, 300));
+    }
+    await page.keyboard.press('Escape');
 
     // 8. Responsive checks (Tablet + Mobile Light & Dark)
     await page.setViewportSize({ width: 768, height: 1024 });

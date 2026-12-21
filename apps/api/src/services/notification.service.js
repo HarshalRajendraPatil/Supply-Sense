@@ -37,8 +37,16 @@ export async function createNotificationWithMeta(
     const [created] = await Notification.create([doc], { session });
     return { notification: created, created: true };
   }
-  const created = await Notification.create(doc);
-  return { notification: created, created: true };
+  try {
+    const created = await Notification.create(doc);
+    return { notification: created, created: true };
+  } catch (err) {
+    if (dedupeKey && err?.code === 11000) {
+      const existing = await Notification.findOne({ organizationId, dedupeKey, resolvedAt: null }).lean();
+      if (existing) return { notification: existing, created: false };
+    }
+    throw err;
+  }
 }
 
 /**
