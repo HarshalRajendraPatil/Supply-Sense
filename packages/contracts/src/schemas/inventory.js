@@ -30,4 +30,5 @@ export const recordSalesEntrySchema = z.object({
   quantitySold: z.number().min(0),
   availabilityStatus: z.enum(AVAILABILITY_STATUSES).default('available'),
   sourceReference: z.string().trim().max(120).default('manual'),
+  deductInventory: z.boolean().default(true),
 });

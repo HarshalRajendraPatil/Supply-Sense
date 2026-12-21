@@ -31,9 +31,14 @@ export const extractedFieldSchema = z.object({
 
 export const updateExtractionSchema = z.object({
   supplierId: objectIdSchema.nullable().optional(),
+  warehouseId: objectIdSchema.nullable().optional(),
+  purchaseOrderId: objectIdSchema.nullable().optional(),
   supplierName: z.string().trim().max(200).optional(),
   invoiceNumber: z.string().trim().max(80).optional(),
   invoiceDate: z.string().trim().max(40).optional(),
+  promisedDeliveryDate: z.string().trim().max(40).optional(),
+  validUntil: z.string().trim().max(40).optional(),
+  leadTimeDays: z.number().int().min(0).max(365).nullable().optional(),
   paymentTerms: z.string().trim().max(80).optional(),
   supplierTaxId: z.string().trim().max(60).optional(),
   currency: z.enum(CURRENCIES).optional(),
@@ -58,8 +63,16 @@ export const updateExtractionSchema = z.object({
 
 export const approveDocumentSchema = z.object({
   supplierId: objectIdSchema.optional(),
+  warehouseId: objectIdSchema.nullable().optional(),
   invoiceNumber: z.string().trim().min(1).max(80).optional(),
+  orderNumber: z.string().trim().min(1).max(80).optional(),
+  quotationNumber: z.string().trim().min(1).max(80).optional(),
   invoiceDate: z.string().optional(),
+  promisedDeliveryDate: z.string().optional(),
+  validUntil: z.string().nullable().optional(),
+  leadTimeDays: z.number().int().min(0).max(365).nullable().optional(),
+  actualDeliveryDate: z.string().optional(),
+  receiveIntoInventory: z.boolean().optional(),
   purchaseOrderId: objectIdSchema.nullable().optional(),
   currency: z.enum(CURRENCIES).optional(),
   notes: z.string().trim().max(1000).default(''),

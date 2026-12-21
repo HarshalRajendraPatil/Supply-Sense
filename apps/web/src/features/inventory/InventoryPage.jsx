@@ -329,6 +329,16 @@ export function InventoryPage() {
                 return <Badge tone={tone}>{humanizeLabel(r.availabilityStatus || 'unknown')}</Badge>;
               },
             },
+            {
+              key: 'inventoryDeducted',
+              label: 'Inventory Sync',
+              sortable: false,
+              render: (r) => (
+                <Badge tone={r.inventoryDeducted ? 'success' : 'pending'} showIcon={false}>
+                  {r.inventoryDeducted ? 'Deducted' : 'History Only'}
+                </Badge>
+              ),
+            },
             { key: 'sourceReference', label: 'Source' },
           ]}
           rows={state.sales}
@@ -339,7 +349,7 @@ export function InventoryPage() {
       <RecordMovementModal open={movementModalOpen} onClose={() => setMovementModalOpen(false)} products={state.products} warehouses={state.warehouses} onSuccess={loadAll} />
       <ImportDataModal open={importModalOpen} onClose={() => setImportModalOpen(false)} onSuccess={loadAll} />
       <EditThresholdsModal balance={editingBalance} onClose={() => setEditingBalance(null)} onSuccess={loadAll} />
-      <RecordSalesModal open={salesModalOpen} onClose={() => setSalesModalOpen(false)} products={state.products} warehouses={state.warehouses} onSuccess={loadAll} />
+      <RecordSalesModal open={salesModalOpen} onClose={() => setSalesModalOpen(false)} products={state.products} warehouses={state.warehouses} balances={state.balances} onSuccess={loadAll} />
     </div>
   );
 }

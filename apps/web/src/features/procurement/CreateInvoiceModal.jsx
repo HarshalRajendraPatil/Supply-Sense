@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { CURRENCIES } from '@supplysense/contracts';
+import { calculateLineTotalMinor, computeInvoicePoComparison } from '@supplysense/utils';
 import { procurementApi } from '../../api/endpoints.js';
 import { useAuth } from '../../context/AuthContext.jsx';
 import { useToast } from '../../context/ToastContext.jsx';
@@ -7,8 +8,10 @@ import { Button, Field, Input, Modal, Select } from '../../components/ui/index.j
 import {
   buildLineItemsPayload,
   createEmptyLineItem,
+  hydrateLineItems,
   LineItemsEditor,
 } from '../../components/LineItemsEditor.jsx';
+import { InvoicePoComparisonCard } from './InvoicePoComparisonCard.jsx';
 
 function initialForm(currency) {
   return {
@@ -30,13 +33,75 @@ export function CreateInvoiceModal({ open, onClose, suppliers, products, purchas
   const [submitting, setSubmitting] = useState(false);
   const [form, setForm] = useState(() => initialForm(defaultCurrency));
   const [lineItems, setLineItems] = useState(() => [createEmptyLineItem(18)]);
+  const [linkedPoDetail, setLinkedPoDetail] = useState(null);
 
   useEffect(() => {
     if (!open) {
       setForm(initialForm(defaultCurrency));
       setLineItems([createEmptyLineItem(18)]);
+      setLinkedPoDetail(null);
     }
   }, [open, defaultCurrency]);
+
+  useEffect(() => {
+    if (!open || !form.purchaseOrderId) {
+      setLinkedPoDetail(null);
+      return;
+    }
+    let active = true;
+    procurementApi
+      .getPurchaseOrder(form.purchaseOrderId)
+      .then((res) => {
+        if (active) setLinkedPoDetail(res.purchaseOrder || null);
+      })
+      .catch(() => {
+        if (active) setLinkedPoDetail(null);
+      });
+    return () => {
+      active = false;
+    };
+  }, [open, form.purchaseOrderId]);
+
+  const liveComparison = useMemo(() => {
+    if (!linkedPoDetail) return null;
+    try {
+      const payloadLines = buildLineItemsPayload(lineItems, products, form.currency);
+      let subtotalMinor = 0;
+      let taxMinor = 0;
+      let totalAmountMinor = 0;
+      const computedLines = payloadLines.map((l) => {
+        const calc = calculateLineTotalMinor(l);
+        subtotalMinor += calc.taxableMinor;
+        taxMinor += calc.taxMinor;
+        totalAmountMinor += calc.lineTotalMinor;
+        const prod = products.find((p) => p.id === l.productId);
+        return { ...l, sku: prod?.sku || '', lineTotalMinor: calc.lineTotalMinor };
+      });
+      return computeInvoicePoComparison(
+        {
+          supplierId: form.supplierId,
+          currency: form.currency,
+          lineItems: computedLines,
+          subtotalMinor,
+          taxMinor,
+          totalAmountMinor,
+        },
+        linkedPoDetail,
+      );
+    } catch {
+      return null;
+    }
+  }, [linkedPoDetail, lineItems, products, form.currency, form.supplierId]);
+
+  function handlePrefillFromPo() {
+    if (!linkedPoDetail) return;
+    setForm((prev) => ({
+      ...prev,
+      supplierId: linkedPoDetail.supplier?.id || prev.supplierId,
+      currency: linkedPoDetail.currency || prev.currency,
+    }));
+    setLineItems(hydrateLineItems(linkedPoDetail.lineItems, linkedPoDetail.currency || form.currency));
+  }
 
   const eligiblePos = useMemo(() => {
     if (!form.supplierId) return purchaseOrders;
@@ -131,6 +196,19 @@ export function CreateInvoiceModal({ open, onClose, suppliers, products, purchas
             <Input id="ci-taxid" value={form.supplierTaxId} onChange={set('supplierTaxId')} placeholder="e.g. 27AABCU9603R1ZM" />
           </Field>
         </div>
+
+        {linkedPoDetail && (
+          <div className="space-y-2">
+            <div className="flex justify-end">
+              <Button type="button" size="sm" variant="subtle" onClick={handlePrefillFromPo}>
+                Pre-fill Lines from {linkedPoDetail.orderNumber}
+              </Button>
+            </div>
+            {liveComparison && (
+              <InvoicePoComparisonCard comparison={liveComparison} title="Live PO vs. Invoice Diff" />
+            )}
+          </div>
+        )}
 
         <LineItemsEditor
           rows={lineItems}

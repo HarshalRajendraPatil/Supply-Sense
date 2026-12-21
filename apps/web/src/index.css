@@ -301,7 +301,7 @@ dialog.ss-dialog[open] {
 }
 
 dialog.ss-dialog.ss-dialog-lg {
-  max-inline-size: min(95vw, 60rem);
+  max-inline-size: min(96vw, 68rem);
 }
 
 dialog.ss-dialog:modal {
@@ -545,4 +545,71 @@ dialog.ss-dialog::backdrop {
   border: 1px solid var(--border-subtle);
   border-radius: 0.875rem;
   box-shadow: var(--shadow-card);
+}
+
+/* Dedicated print PO container: hidden on screen, rendered light-only in print */
+.ss-print-po-root {
+  display: none;
+}
+
+@page {
+  size: A4;
+  margin: 8mm;
+}
+
+@media print {
+  :root,
+  :root:has(> head > meta[name="color-scheme"][content="dark"]),
+  :root:has(> head > meta[name="color-scheme"][content="light"]) {
+    color-scheme: light !important;
+    background: #ffffff !important;
+    color: #0f172a !important;
+    --bg-canvas: #ffffff !important;
+    --bg-surface: #ffffff !important;
+    --bg-subtle: #f8fafc !important;
+    --surface-sunken: #f8fafc !important;
+    --surface-panel: #f1f5f9 !important;
+    --border: #cbd5e1 !important;
+    --border-subtle: #e2e8f0 !important;
+    --text-primary: #0f172a !important;
+    --text-secondary: #334155 !important;
+    --text-muted: #475569 !important;
+    --brand: #0f766e !important;
+    --brand-soft: #ccfbf1 !important;
+    --brand-soft-text: #115e59 !important;
+  }
+
+  html,
+  body {
+    background: #ffffff !important;
+    color: #0f172a !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+  }
+
+  body:has(> .ss-print-po-root) > *:not(.ss-print-po-root),
+  body:has(> .ss-print-po-root) dialog.ss-dialog {
+    display: none !important;
+  }
+
+  dialog.ss-dialog::backdrop {
+    display: none !important;
+  }
+
+  .ss-print-po-root {
+    display: block !important;
+    width: 100% !important;
+    background: #ffffff !important;
+    color: #0f172a !important;
+    font-family: var(--font-sans) !important;
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+  }
+
+  .ss-print-avoid-break {
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
 }

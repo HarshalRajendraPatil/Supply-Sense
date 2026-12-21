@@ -13,6 +13,7 @@ export { InventoryBalance } from './inventoryBalance.model.js';
 export { InventoryMovement } from './inventoryMovement.model.js';
 export { SalesHistory } from './salesHistory.model.js';
 export { PurchaseOrder } from './purchaseOrder.model.js';
+export { Quotation } from './quotation.model.js';
 export { Invoice } from './invoice.model.js';
 export { Delivery } from './delivery.model.js';
 export { Document } from './document.model.js';

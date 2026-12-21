@@ -11,6 +11,7 @@ import {
 } from '@supplysense/contracts';
 import { escapeRegExp, normalizeSku, startOfUtcDay } from '@supplysense/utils';
 import { env } from '../../config/env.js';
+import { withTransaction } from '../../database/connection.js';
 import {
   InventoryBalance,
   InventoryMovement,
@@ -23,11 +24,13 @@ import { requirePermission } from '../../middleware/rbac.js';
 import { validate } from '../../middleware/validate.js';
 import { recordAuditLog } from '../../services/audit.service.js';
 import { parseTabularBuffer } from '../../services/csvParser.service.js';
+import { queueAlertEmail } from '../../services/notification.service.js';
 import { badRequest, notFound } from '../../utils/AppError.js';
 import { asyncHandler } from '../../utils/asyncHandler.js';
 import { validateFileMagicBytes } from '../../utils/fileValidation.js';
 import { buildPaginatedResponse, resolveSort } from '../../utils/pagination.js';
 import {
+  applyStockMovementInSession,
   enrichBalances,
   getIncomingStockMap,
   recordInventoryMovement,
@@ -532,24 +535,121 @@ router.post(
     }
 
     const dateUtc = startOfUtcDay(req.body.date);
-    const entry = await SalesHistory.findOneAndUpdate(
-      {
+    const shouldDeduct = req.body.deductInventory !== false;
+
+    const result = await withTransaction(async (session) => {
+      const existing = await SalesHistory.findOne({
         organizationId: req.tenant.organizationId,
         warehouseId: warehouse._id,
         productId: product._id,
         date: dateUtc,
         sourceReference: req.body.sourceReference,
-      },
-      {
-        $set: {
-          quantitySold: req.body.quantitySold,
-          availabilityStatus: req.body.availabilityStatus,
-        },
-      },
-      { upsert: true, new: true, setDefaultsOnInsert: true },
-    ).lean();
+      }).session(session);
 
-    return res.status(201).json({ entry: { ...entry, id: String(entry._id) } });
+      const prevInventoryDeducted = Boolean(existing?.inventoryDeducted);
+      const prevDeductedQty = prevInventoryDeducted
+        ? Number(existing.lastDeductedQuantity || 0)
+        : 0;
+      const nextQty = Number(req.body.quantitySold);
+
+      let entry;
+      if (existing) {
+        existing.quantitySold = nextQty;
+        existing.availabilityStatus = req.body.availabilityStatus;
+        entry = existing;
+      } else {
+        const [created] = await SalesHistory.create(
+          [
+            {
+              organizationId: req.tenant.organizationId,
+              warehouseId: warehouse._id,
+              productId: product._id,
+              date: dateUtc,
+              sourceReference: req.body.sourceReference,
+              quantitySold: nextQty,
+              availabilityStatus: req.body.availabilityStatus,
+              inventoryDeducted: false,
+              lastDeductedQuantity: 0,
+            },
+          ],
+          { session },
+        );
+        entry = created;
+      }
+
+      let movement = null;
+      let balance = null;
+      let pendingEmailAlert = null;
+      let stockUpdated = false;
+
+      if (shouldDeduct) {
+        const delta = Number((nextQty - prevDeductedQty).toFixed(4));
+        if (Math.abs(delta) > 1e-6) {
+          const isIssue = delta > 0;
+          const mvResult = await applyStockMovementInSession(
+            {
+              organizationId: req.tenant.organizationId,
+              warehouseId: String(warehouse._id),
+              productId: String(product._id),
+              movementType: isIssue ? 'issue' : 'adjustment_in',
+              quantity: Math.abs(delta),
+              referenceType: 'sales_order',
+              referenceId: String(entry._id),
+              idempotencyKey: `sales-${entry._id}-${nextQty}-${crypto.randomUUID().slice(0, 6)}`,
+              notes: isIssue
+                ? `Auto-deducted from sales entry (${req.body.sourceReference}: ${prevDeductedQty} → ${nextQty})`
+                : `Sales entry quantity reduced (${req.body.sourceReference}: ${prevDeductedQty} → ${nextQty})`,
+              createdByUserId: req.user.id,
+              occurredAt: dateUtc,
+              correlationId: req.correlationId,
+            },
+            session,
+          );
+          movement = mvResult.movement;
+          balance = mvResult.balance;
+          pendingEmailAlert = mvResult.pendingEmailAlert || null;
+          stockUpdated = true;
+        }
+        entry.inventoryDeducted = nextQty > 0 || prevDeductedQty > 0;
+        entry.lastDeductedQuantity = nextQty;
+      }
+
+      await entry.save({ session });
+
+      await recordAuditLog(
+        {
+          organizationId: req.tenant.organizationId,
+          userId: req.user.id,
+          entityType: 'sales_history',
+          entityId: String(entry._id),
+          action: existing ? 'sales_entry_updated' : 'sales_entry_recorded',
+          beforeState: existing ? { quantitySold: prevDeductedQty, inventoryDeducted: prevInventoryDeducted } : null,
+          afterState: {
+            sku: product.sku,
+            warehouse: warehouse.code,
+            date: req.body.date,
+            quantitySold: nextQty,
+            deductInventory: shouldDeduct,
+            stockUpdated,
+          },
+          correlationId: req.correlationId,
+        },
+        session,
+      );
+
+      return { entry: entry.toObject(), movement, balance, stockUpdated, pendingEmailAlert };
+    });
+
+    if (result.pendingEmailAlert) {
+      await queueAlertEmail(result.pendingEmailAlert);
+    }
+
+    return res.status(201).json({
+      entry: { ...result.entry, id: String(result.entry._id) },
+      stockUpdated: result.stockUpdated,
+      ...(result.movement ? { movement: { ...result.movement, id: String(result.movement._id) } } : {}),
+      ...(result.balance ? { balance: result.balance } : {}),
+    });
   }),
 );
 

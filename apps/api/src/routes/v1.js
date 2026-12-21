@@ -12,6 +12,7 @@ import productsRoutes from '../modules/products/products.routes.js';
 import suppliersRoutes from '../modules/suppliers/suppliers.routes.js';
 import inventoryRoutes from '../modules/inventory/inventory.routes.js';
 import purchaseOrdersRoutes from '../modules/procurement/purchaseOrders.routes.js';
+import quotationsRoutes from '../modules/procurement/quotations.routes.js';
 import invoicesRoutes from '../modules/procurement/invoices.routes.js';
 import deliveriesRoutes from '../modules/procurement/deliveries.routes.js';
 import recommendationsRoutes from '../modules/procurement/recommendations.routes.js';
@@ -67,6 +68,7 @@ export function createV1Router() {
 
   // Procurement lifecycle (writes invalidate tenant dashboard cache)
   v1.use('/purchase-orders', invalidateDashboardOnWrite, purchaseOrdersRoutes);
+  v1.use('/quotations', invalidateDashboardOnWrite, quotationsRoutes);
   v1.use('/invoices', invalidateDashboardOnWrite, invoicesRoutes);
   v1.use('/deliveries', invalidateDashboardOnWrite, deliveriesRoutes);
   v1.use('/recommendations', invalidateDashboardOnWrite, recommendationsRoutes);

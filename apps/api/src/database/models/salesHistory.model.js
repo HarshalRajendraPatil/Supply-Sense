@@ -15,6 +15,8 @@ const salesHistorySchema = new mongoose.Schema(
     quantitySold: { type: Number, required: true, min: 0 },
     availabilityStatus: { type: String, enum: AVAILABILITY_STATUSES, default: 'available' },
     sourceReference: { type: String, default: 'manual', maxlength: 120 },
+    inventoryDeducted: { type: Boolean, default: false },
+    lastDeductedQuantity: { type: Number, default: 0, min: 0 },
   },
   { timestamps: true, collection: 'salesHistory' },
 );

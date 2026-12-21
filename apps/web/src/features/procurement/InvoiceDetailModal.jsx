@@ -1,5 +1,6 @@
 import { formatCurrency, formatDate } from '../../utils/format.js';
 import { Button, Card, DataTable, Modal, StatusBadge } from '../../components/ui/index.js';
+import { InvoicePoComparisonCard } from './InvoicePoComparisonCard.jsx';
 
 export function InvoiceDetailModal({
   invoice,
@@ -50,6 +51,10 @@ export function InvoiceDetailModal({
               <p className="m-0 mt-0.5 font-medium truncate">{invoice.document?.originalFileName || 'Manual entry'}</p>
             </Card>
           </div>
+
+          {invoice.poComparison && (
+            <InvoicePoComparisonCard comparison={invoice.poComparison} />
+          )}
 
           <DataTable
             caption="Invoice line items"

@@ -22,6 +22,7 @@ import { recordAuditLog } from '../../services/audit.service.js';
 import { badRequest, conflict, notFound } from '../../utils/AppError.js';
 import { asyncHandler } from '../../utils/asyncHandler.js';
 import { buildPaginatedResponse, resolveSort } from '../../utils/pagination.js';
+import { serializeDelivery } from './deliveries.service.js';
 import { computeLineItemsTotals } from './procurement.service.js';
 
 const router = express.Router();
@@ -259,9 +260,10 @@ router.get(
       _id: req.params.id,
       organizationId: req.tenant.organizationId,
     })
-      .populate('supplierId', 'name code email phone')
-      .populate('warehouseId', 'name code location')
+      .populate('supplierId', 'name code contactName email phone address taxId paymentTerms defaultCurrency')
+      .populate('warehouseId', 'name code location address')
       .populate('lineItems.productId', 'sku canonicalName baseUnit')
+      .populate('createdByUserId', 'name email')
       .populate('archivedByUserId', 'name email')
       .lean();
     if (!po) throw notFound('Purchase order not found');
@@ -272,6 +274,10 @@ router.get(
         purchaseOrderId: po._id,
       })
         .populate('deliveredItems.productId', 'sku canonicalName baseUnit')
+        .populate('revisionHistory.items.productId', 'sku canonicalName baseUnit')
+        .populate('revisionHistory.recordedByUserId', 'name email')
+        .populate('recordedByUserId', 'name email')
+        .populate('updatedByUserId', 'name email')
         .sort({ updatedAt: -1 })
         .lean(),
       Invoice.find({
@@ -300,26 +306,13 @@ router.get(
         lineItems: enrichedLineItems,
         supplier: po.supplierId ? { ...po.supplierId, id: String(po.supplierId._id) } : null,
         warehouse: po.warehouseId ? { ...po.warehouseId, id: String(po.warehouseId._id) } : null,
+        createdBy: po.createdByUserId
+          ? { id: String(po.createdByUserId._id), name: po.createdByUserId.name, email: po.createdByUserId.email }
+          : null,
         archivedBy: po.archivedByUserId
           ? { id: String(po.archivedByUserId._id), name: po.archivedByUserId.name, email: po.archivedByUserId.email }
           : null,
-        delivery: delivery
-          ? {
-              ...delivery,
-              id: String(delivery._id),
-              deliveredItems: (delivery.deliveredItems || []).map((item) => ({
-                ...item,
-                product:
-                  item.productId && typeof item.productId === 'object'
-                    ? { ...item.productId, id: String(item.productId._id) }
-                    : null,
-                productId:
-                  item.productId && typeof item.productId === 'object'
-                    ? String(item.productId._id)
-                    : String(item.productId),
-              })),
-            }
-          : null,
+        delivery: delivery ? serializeDelivery(delivery) : null,
         invoices: invoices.map((inv) => ({ ...inv, id: String(inv._id) })),
       },
     });

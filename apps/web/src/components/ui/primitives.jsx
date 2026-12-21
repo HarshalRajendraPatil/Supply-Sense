@@ -310,6 +310,8 @@ export function StatusBadge({ status }) {
     archived: 'pending',
     inactive: 'pending',
     duplicate_flagged: 'danger',
+    converted: 'success',
+    expired: 'warning',
     legitimate: 'success',
     requires_investigation: 'warning',
     dismissed: 'pending',

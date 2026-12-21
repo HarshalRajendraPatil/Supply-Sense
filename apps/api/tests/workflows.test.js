@@ -1445,4 +1445,247 @@ describe('Inventory, Procurement, and Document Workflows', () => {
     // 14. Helmet CSP header is enabled on API responses
     expect(okDocApprove.headers['content-security-policy']).toBeTruthy();
   });
+
+  test('Enhancements: delivery revisionHistory, sales auto-deduct, invoice-PO variance, and multi-type document routing', async () => {
+    const authRes = await request(app).post('/api/v1/auth/register').send({
+      name: 'Enhancement Admin',
+      email: 'enhance@example.com',
+      password: 'Password123!',
+      organizationName: 'Enhance Corp',
+      defaultCurrency: 'INR',
+    });
+    const auth = { Authorization: `Bearer ${authRes.body.accessToken}` };
+
+    const wh = (await request(app).post('/api/v1/warehouses').set(auth).send({ name: 'Main Depot', code: 'ENH-01' })).body.warehouse;
+    const sup = (await request(app).post('/api/v1/suppliers').set(auth).send({ name: 'Prime Vendor', code: 'PV-01', quotedLeadTimeDays: 5 })).body.supplier;
+    const prodA = (await request(app).post('/api/v1/products').set(auth).send({ sku: 'ENH-A', canonicalName: 'Sensor Alpha', baseUnit: 'pcs', standardCostMinor: 10000, currency: 'INR' })).body.product;
+    const prodB = (await request(app).post('/api/v1/products').set(auth).send({ sku: 'ENH-B', canonicalName: 'Relay Beta', baseUnit: 'pcs', standardCostMinor: 5000, currency: 'INR' })).body.product;
+
+    // 1. Delivery revision history across multiple dates & partial receipts
+    const poRes = await request(app).post('/api/v1/purchase-orders').set(auth).send({
+      orderNumber: 'PO-REV-100',
+      supplierId: sup.id,
+      warehouseId: wh.id,
+      promisedDeliveryDate: '2026-12-30',
+      currency: 'INR',
+      lineItems: [
+        { productId: prodA.id, description: 'Sensor Alpha', quantity: 20, unitPriceMinor: 10000, taxPercent: 18 },
+        { productId: prodB.id, description: 'Relay Beta', quantity: 10, unitPriceMinor: 5000, taxPercent: 18 },
+      ],
+    });
+    const poId = poRes.body.purchaseOrder.id;
+    await request(app).patch(`/api/v1/purchase-orders/${poId}/status`).set(auth).send({ status: 'confirmed' });
+
+    const rev1 = await request(app).post('/api/v1/deliveries').set(auth).send({
+      purchaseOrderId: poId,
+      actualDeliveryDate: '2026-12-10',
+      receiveIntoInventory: true,
+      notes: 'First partial shipment',
+      deliveredItems: [
+        { productId: prodA.id, quantityDelivered: 8 },
+        { productId: prodB.id, quantityDelivered: 0 },
+      ],
+    });
+    expect(rev1.status).toBe(201);
+    const deliveryId = rev1.body.delivery.id;
+
+    const rev2 = await request(app).post('/api/v1/deliveries').set(auth).send({
+      purchaseOrderId: poId,
+      actualDeliveryDate: '2026-12-14',
+      receiveIntoInventory: true,
+      notes: 'Second partial shipment',
+      deliveredItems: [
+        { productId: prodA.id, quantityDelivered: 7 },
+        { productId: prodB.id, quantityDelivered: 5 },
+      ],
+    });
+    expect(rev2.status).toBe(200);
+    expect(rev2.body.delivery.id).toBe(deliveryId);
+
+    const rev3 = await request(app).patch(`/api/v1/deliveries/${deliveryId}`).set(auth).send({
+      actualDeliveryDate: '2026-12-18',
+      notes: 'Final completion edit',
+      deliveredItems: [
+        { productId: prodA.id, quantityDelivered: 20 },
+        { productId: prodB.id, quantityDelivered: 10 },
+      ],
+    });
+    expect(rev3.status).toBe(200);
+
+    const delDetail = await request(app).get(`/api/v1/deliveries/${deliveryId}`).set(auth);
+    expect(delDetail.body.delivery.revision).toBe(3);
+    expect(delDetail.body.delivery.revisionHistory).toHaveLength(3);
+    expect(delDetail.body.delivery.revisionHistory[0].totalDelta).toBe(8);
+    expect(delDetail.body.delivery.revisionHistory[1].totalDelta).toBe(12);
+    expect(delDetail.body.delivery.revisionHistory[1].totalCumulative).toBe(20);
+    expect(delDetail.body.delivery.revisionHistory[2].totalDelta).toBe(10);
+    expect(delDetail.body.delivery.revisionHistory[2].totalCumulative).toBe(30);
+    expect(new Date(delDetail.body.delivery.revisionHistory[0].actualDeliveryDate).toISOString().slice(0, 10)).toBe('2026-12-10');
+    expect(new Date(delDetail.body.delivery.revisionHistory[1].actualDeliveryDate).toISOString().slice(0, 10)).toBe('2026-12-14');
+    expect(new Date(delDetail.body.delivery.revisionHistory[2].actualDeliveryDate).toISOString().slice(0, 10)).toBe('2026-12-18');
+
+    const poDetail = await request(app).get(`/api/v1/purchase-orders/${poId}`).set(auth);
+    expect(poDetail.body.purchaseOrder.delivery.revisionHistory).toHaveLength(3);
+    expect(poDetail.body.purchaseOrder.supplier.name).toBe('Prime Vendor');
+
+    // 2. Sales entry auto-updates inventory balance & movement ledger (with insufficient-stock rollback)
+    const saleOk = await request(app).post('/api/v1/inventory/sales').set(auth).send({
+      productId: prodA.id,
+      warehouseId: wh.id,
+      date: '2026-12-19',
+      quantitySold: 6,
+      sourceReference: 'pos-101',
+    });
+    expect(saleOk.status).toBe(201);
+    expect(saleOk.body.stockUpdated).toBe(true);
+    expect(saleOk.body.balance.onHandQuantity).toBe(14);
+    expect(saleOk.body.movement.movementType).toBe('issue');
+
+    // Updating same sale record only deducts delta (6 -> 9 = -3)
+    const saleEdit = await request(app).post('/api/v1/inventory/sales').set(auth).send({
+      productId: prodA.id,
+      warehouseId: wh.id,
+      date: '2026-12-19',
+      quantitySold: 9,
+      sourceReference: 'pos-101',
+    });
+    expect(saleEdit.status).toBe(201);
+    expect(saleEdit.body.balance.onHandQuantity).toBe(11);
+
+    // Insufficient stock rolls back sale completely
+    const saleFail = await request(app).post('/api/v1/inventory/sales').set(auth).send({
+      productId: prodA.id,
+      warehouseId: wh.id,
+      date: '2026-12-20',
+      quantitySold: 50,
+      sourceReference: 'pos-too-big',
+    });
+    expect(saleFail.status).toBe(400);
+    expect(saleFail.body.error.code).toBe('INSUFFICIENT_STOCK');
+    const salesList = await request(app).get('/api/v1/inventory/sales').set(auth);
+    expect(salesList.body.items.some((s) => s.sourceReference === 'pos-too-big')).toBe(false);
+
+    // Historical backfill with deductInventory: false leaves stock untouched
+    const saleHist = await request(app).post('/api/v1/inventory/sales').set(auth).send({
+      productId: prodA.id,
+      warehouseId: wh.id,
+      date: '2025-01-01',
+      quantitySold: 100,
+      sourceReference: 'hist-backfill',
+      deductInventory: false,
+    });
+    expect(saleHist.status).toBe(201);
+    expect(saleHist.body.stockUpdated).toBe(false);
+    const balAfter = await request(app).get('/api/v1/inventory/ENH-A').set(auth);
+    expect(balAfter.body.balances[0].onHandQuantity).toBe(11);
+
+    // 3. Invoice vs PO variance detection (price, qty, extra, missing)
+    const invVarRes = await request(app).post('/api/v1/invoices').set(auth).send({
+      supplierId: sup.id,
+      purchaseOrderId: poId,
+      invoiceNumber: 'INV-VAR-01',
+      invoiceDate: '2026-12-20',
+      currency: 'INR',
+      lineItems: [
+        // prodA billed at higher price (12000 vs 10000) & higher qty (22 vs 20)
+        { productId: prodA.id, description: 'Sensor Alpha', quantity: 22, unitPriceMinor: 12000, taxPercent: 18 },
+        // prodB missing; extra unlinked freight line added
+        { description: 'Express Freight Charge', quantity: 1, unitPriceMinor: 5000, taxPercent: 18 },
+      ],
+    });
+    expect(invVarRes.status).toBe(201);
+    const invDetail = await request(app).get(`/api/v1/invoices/${invVarRes.body.invoice.id}`).set(auth);
+    const cmp = invDetail.body.invoice.poComparison;
+    expect(cmp.overallStatus).toBe('has_variance');
+    expect(cmp.counts.bothVariance).toBe(1);
+    expect(cmp.counts.missingFromInvoice).toBe(1);
+    expect(cmp.counts.extraOnInvoice).toBe(1);
+    expect(cmp.totalDiffMinor).toBeGreaterThan(0);
+
+    const invList = await request(app).get('/api/v1/invoices').set(auth);
+    expect(invList.body.items[0].poVarianceSummary.overallStatus).toBe('has_variance');
+
+    // 4. Multi-type document routing (purchase_order, quotation, delivery_receipt)
+    const uploadDoc = async (documentType, name) => {
+      const init = await request(app).post('/api/v1/documents/upload/initiate').set(auth).send({
+        documentType,
+        originalFileName: name,
+        mimeType: 'application/pdf',
+        fileSize: 28,
+        supplierId: sup.id,
+      });
+      await request(app).put(init.body.upload.url).set('Content-Type', 'application/pdf').send(Buffer.from(`%PDF-1.4\n%${name}\n%%EOF`));
+      await request(app).post(`/api/v1/documents/${init.body.document.id}/upload/complete`).set(auth);
+      return init.body.document.id;
+    };
+
+    // 4a. purchase_order -> Draft PO
+    const poDocId = await uploadDoc('purchase_order', 'vendor-po.pdf');
+    const poApprove = await request(app).post(`/api/v1/documents/${poDocId}/approve`).set(auth).send({
+      supplierId: sup.id,
+      warehouseId: wh.id,
+      orderNumber: 'PO-FROM-DOC-1',
+      promisedDeliveryDate: '2027-01-10',
+      extraction: {
+        supplierId: sup.id,
+        warehouseId: wh.id,
+        invoiceNumber: 'PO-FROM-DOC-1',
+        invoiceDate: '2026-12-20',
+        promisedDeliveryDate: '2027-01-10',
+        lineItems: [{ productId: prodB.id, description: 'Relay Beta', quantity: 10, unitPriceMinor: 5000, taxPercent: 18 }],
+      },
+    });
+    expect(poApprove.status).toBe(200);
+    expect(poApprove.body.routedTo).toBe('purchase_orders');
+    expect(poApprove.body.purchaseOrder.status).toBe('draft');
+    const poFromDocId = poApprove.body.purchaseOrder.id;
+
+    // 4b. quotation -> Quotations -> convert to Draft PO
+    const qtDocId = await uploadDoc('quotation', 'vendor-quote.pdf');
+    const qtApprove = await request(app).post(`/api/v1/documents/${qtDocId}/approve`).set(auth).send({
+      supplierId: sup.id,
+      quotationNumber: 'QT-DOC-99',
+      validUntil: '2027-01-31',
+      leadTimeDays: 4,
+      extraction: {
+        supplierId: sup.id,
+        invoiceNumber: 'QT-DOC-99',
+        invoiceDate: '2026-12-20',
+        validUntil: '2027-01-31',
+        leadTimeDays: 4,
+        lineItems: [{ productId: prodA.id, description: 'Sensor Alpha', quantity: 12, unitPriceMinor: 9500, taxPercent: 18 }],
+      },
+    });
+    expect(qtApprove.status).toBe(200);
+    expect(qtApprove.body.routedTo).toBe('quotations');
+    const qtId = qtApprove.body.quotation.id;
+
+    const qtConvert = await request(app).post(`/api/v1/quotations/${qtId}/convert-to-po`).set(auth).send({
+      warehouseId: wh.id,
+      orderNumber: 'PO-FROM-QT-99',
+      promisedDeliveryDate: '2027-01-12',
+    });
+    expect(qtConvert.status).toBe(201);
+    expect(qtConvert.body.quotation.status).toBe('converted');
+    expect(qtConvert.body.purchaseOrder.orderNumber).toBe('PO-FROM-QT-99');
+
+    // 4c. delivery_receipt -> Deliveries (with inventory receipt + revision history)
+    await request(app).patch(`/api/v1/purchase-orders/${poFromDocId}/status`).set(auth).send({ status: 'confirmed' });
+    const drDocId = await uploadDoc('delivery_receipt', 'challan-01.pdf');
+    const drApprove = await request(app).post(`/api/v1/documents/${drDocId}/approve`).set(auth).send({
+      purchaseOrderId: poFromDocId,
+      actualDeliveryDate: '2026-12-21',
+      receiveIntoInventory: true,
+      extraction: {
+        purchaseOrderId: poFromDocId,
+        invoiceDate: '2026-12-21',
+        lineItems: [{ productId: prodB.id, description: 'Relay Beta', quantity: 10, unitPriceMinor: 5000 }],
+      },
+    });
+    expect(drApprove.status).toBe(200);
+    expect(drApprove.body.routedTo).toBe('deliveries');
+    expect(drApprove.body.delivery.revisionHistory).toHaveLength(1);
+    const balB = await request(app).get('/api/v1/inventory/ENH-B').set(auth);
+    expect(balB.body.balances[0].onHandQuantity).toBe(20); // 10 from PO-REV-100 + 10 from challan-01.pdf
+  });
 });

@@ -1,14 +1,15 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
-import { Pencil, Plus, RefreshCw, Scale, Search } from 'lucide-react';
-import { PERMISSIONS } from '@supplysense/contracts';
+import { Pencil, Plus, RefreshCw, Scale, Search, Trash2 } from 'lucide-react';
+import { CURRENCIES, PERMISSIONS, PRODUCT_UNITS } from '@supplysense/contracts';
+import { fromMinorUnits, toMinorUnits } from '@supplysense/utils';
 import { productsApi, suppliersApi } from '../../api/endpoints.js';
 import { useAuth } from '../../context/AuthContext.jsx';
 import { useToast } from '../../context/ToastContext.jsx';
 import { useDebounce } from '../../hooks/useDebounce.js';
 import { useDocumentTitle } from '../../hooks/useDocumentTitle.js';
 import { formatCurrency, formatDate } from '../../utils/format.js';
-import { Button, Card, DataTable, Field, Modal, PageHeader, Select, StatusBadge, Input } from '../../components/ui/index.js';
+import { Badge, Button, Card, DataTable, Field, Modal, PageHeader, Select, StatusBadge, Input } from '../../components/ui/index.js';
 import { SupplierFormModal } from './SupplierFormModal.jsx';
 
 const EMPTY_PAG = { page: 1, limit: 10, total: 0, totalPages: 1, hasNextPage: false, hasPreviousPage: false };
@@ -36,6 +37,23 @@ export function SuppliersPage() {
   const [compareProductId, setCompareProductId] = useState('');
   const [comparison, setComparison] = useState([]);
   const [selectedSupplier, setSelectedSupplier] = useState(null);
+  const [showOfferForm, setShowOfferForm] = useState(false);
+  const [editingOfferId, setEditingOfferId] = useState(null);
+  const [offerSubmitting, setOfferSubmitting] = useState(false);
+  const defaultCurrency = organization?.defaultCurrency || 'INR';
+  const [offerForm, setOfferForm] = useState({
+    productId: '',
+    supplierProductName: '',
+    supplierProductCode: '',
+    packQuantity: 1,
+    quotedUnit: 'unit',
+    priceMajor: '',
+    currency: defaultCurrency,
+    moq: 1,
+    leadTimeDays: 7,
+    maxSupplyCapacity: '',
+    isPreferred: false,
+  });
 
   const reqSeqRef = useRef(0);
   const loadData = useCallback(async () => {
@@ -105,7 +123,90 @@ export function SuppliersPage() {
 
   function closeDetailModal() {
     setSelectedSupplier(null);
+    setShowOfferForm(false);
+    setEditingOfferId(null);
     if (routeSupplierId) navigate('/suppliers', { replace: true });
+  }
+
+  function openNewSupplierOffer() {
+    const firstProd = products[0];
+    setOfferForm({
+      productId: firstProd?.id || '',
+      supplierProductName: firstProd?.canonicalName || '',
+      supplierProductCode: '',
+      packQuantity: 1,
+      quotedUnit: firstProd?.baseUnit || 'unit',
+      priceMajor: firstProd ? String(fromMinorUnits(firstProd.standardCostMinor || 0, firstProd.currency || defaultCurrency)) : '',
+      currency: selectedSupplier?.supplier?.defaultCurrency || defaultCurrency,
+      moq: 1,
+      leadTimeDays: selectedSupplier?.supplier?.quotedLeadTimeDays ?? 7,
+      maxSupplyCapacity: '',
+      isPreferred: false,
+    });
+    setEditingOfferId(null);
+    setShowOfferForm(true);
+  }
+
+  function openEditSupplierOffer(offer) {
+    const pid = offer.product?.id || offer.productId?._id || offer.productId || '';
+    setOfferForm({
+      productId: String(pid),
+      supplierProductName: offer.supplierProductName || '',
+      supplierProductCode: offer.supplierProductCode || '',
+      packQuantity: offer.packQuantity || 1,
+      quotedUnit: offer.quotedUnit || 'unit',
+      priceMajor: String(fromMinorUnits(offer.lastKnownPriceMinor || 0, offer.currency || defaultCurrency)),
+      currency: offer.currency || defaultCurrency,
+      moq: offer.moq || 1,
+      leadTimeDays: offer.leadTimeDays ?? 7,
+      maxSupplyCapacity: offer.maxSupplyCapacity ?? '',
+      isPreferred: Boolean(offer.isPreferred),
+    });
+    setEditingOfferId(offer.id);
+    setShowOfferForm(true);
+  }
+
+  async function handleSaveSupplierOffer(e) {
+    e.preventDefault();
+    if (!selectedSupplier?.supplier?.id || !offerForm.productId) return;
+    setOfferSubmitting(true);
+    try {
+      await productsApi.upsertSupplierOffer(offerForm.productId, {
+        supplierId: selectedSupplier.supplier.id,
+        supplierProductName: offerForm.supplierProductName,
+        supplierProductCode: offerForm.supplierProductCode,
+        packQuantity: Number(offerForm.packQuantity || 1),
+        quotedUnit: offerForm.quotedUnit,
+        lastKnownPriceMinor: toMinorUnits(offerForm.priceMajor || 0, offerForm.currency),
+        currency: offerForm.currency,
+        moq: Number(offerForm.moq || 1),
+        leadTimeDays: Number(offerForm.leadTimeDays || 0),
+        maxSupplyCapacity: offerForm.maxSupplyCapacity === '' ? null : Number(offerForm.maxSupplyCapacity),
+        isPreferred: Boolean(offerForm.isPreferred),
+      });
+      toast.success('Product offer saved for supplier');
+      setShowOfferForm(false);
+      setEditingOfferId(null);
+      await openDetail(selectedSupplier.supplier.id);
+      loadData();
+    } catch (err) {
+      toast.error(err.message);
+    } finally {
+      setOfferSubmitting(false);
+    }
+  }
+
+  async function handleRemoveSupplierOffer(offer) {
+    const pid = offer.product?.id || offer.productId?._id || offer.productId;
+    if (!selectedSupplier?.supplier?.id || !pid) return;
+    try {
+      await productsApi.removeSupplierOffer(String(pid), offer.id);
+      toast.success('Product offer removed');
+      await openDetail(selectedSupplier.supplier.id);
+      loadData();
+    } catch (err) {
+      toast.error(err.message);
+    }
   }
 
   async function runCompare(prodId) {
@@ -279,22 +380,145 @@ export function SuppliersPage() {
             {selectedSupplier.risk?.note && (
               <p className="text-xs m-0" style={{ color: 'var(--text-muted)' }}>{selectedSupplier.risk.note}</p>
             )}
-            <div>
-              <h2 className="text-sm font-semibold mb-2">Products Supplied</h2>
+            <div className="space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h2 className="text-sm font-semibold m-0">Products Supplied</h2>
+                {can(PERMISSIONS.SUPPLIERS_WRITE) && !showOfferForm && (
+                  <Button size="sm" onClick={openNewSupplierOffer}>
+                    <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+                    Add Product Offer
+                  </Button>
+                )}
+              </div>
+
+              {showOfferForm && (
+                <Card className="p-4" style={{ background: 'var(--bg-subtle)' }}>
+                  <form onSubmit={handleSaveSupplierOffer} className="space-y-3">
+                    <p className="text-xs font-semibold m-0" style={{ color: 'var(--text-secondary)' }}>
+                      {editingOfferId ? 'Edit Product Offer' : 'Add Product Offer for Supplier'}
+                    </p>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <Field label="Canonical Product" htmlFor="sup-off-prod" required>
+                        <Select
+                          id="sup-off-prod"
+                          value={offerForm.productId}
+                          disabled={Boolean(editingOfferId)}
+                          onChange={(e) => {
+                            const prodId = e.target.value;
+                            const prod = products.find((p) => p.id === prodId);
+                            setOfferForm((p) => ({
+                              ...p,
+                              productId: prodId,
+                              supplierProductName: prod?.canonicalName || p.supplierProductName,
+                              quotedUnit: prod?.baseUnit || p.quotedUnit,
+                              priceMajor:
+                                prod && (!prod.currency || prod.currency === p.currency)
+                                  ? String(fromMinorUnits(prod.standardCostMinor || 0, p.currency))
+                                  : p.priceMajor,
+                            }));
+                          }}
+                          required
+                        >
+                          <option value="">Select product...</option>
+                          {products.map((p) => (
+                            <option key={p.id} value={p.id}>{p.sku} — {p.canonicalName}</option>
+                          ))}
+                        </Select>
+                      </Field>
+                      <Field label="Supplier Product Name" htmlFor="sup-off-name" required>
+                        <Input
+                          id="sup-off-name"
+                          value={offerForm.supplierProductName}
+                          onChange={(e) => setOfferForm((p) => ({ ...p, supplierProductName: e.target.value }))}
+                          required
+                        />
+                      </Field>
+                    </div>
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                      <Field label="Quoted Price" htmlFor="sup-off-price" required>
+                        <Input id="sup-off-price" type="number" step="0.01" min="0" value={offerForm.priceMajor} onChange={(e) => setOfferForm((p) => ({ ...p, priceMajor: e.target.value }))} required />
+                      </Field>
+                      <Field label="Pack Qty" htmlFor="sup-off-pack">
+                        <Input id="sup-off-pack" type="number" step="any" min="0.001" value={offerForm.packQuantity} onChange={(e) => setOfferForm((p) => ({ ...p, packQuantity: e.target.value }))} required />
+                      </Field>
+                      <Field label="MOQ" htmlFor="sup-off-moq">
+                        <Input id="sup-off-moq" type="number" min="1" value={offerForm.moq} onChange={(e) => setOfferForm((p) => ({ ...p, moq: e.target.value }))} required />
+                      </Field>
+                      <Field label="Lead Time (d)" htmlFor="sup-off-lead">
+                        <Input id="sup-off-lead" type="number" min="0" value={offerForm.leadTimeDays} onChange={(e) => setOfferForm((p) => ({ ...p, leadTimeDays: e.target.value }))} required />
+                      </Field>
+                    </div>
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                      <Field label="Quoted Unit" htmlFor="sup-off-unit">
+                        <Select id="sup-off-unit" value={offerForm.quotedUnit} onChange={(e) => setOfferForm((p) => ({ ...p, quotedUnit: e.target.value }))}>
+                          {PRODUCT_UNITS.map((u) => <option key={u} value={u}>{u}</option>)}
+                        </Select>
+                      </Field>
+                      <Field label="Currency" htmlFor="sup-off-cur">
+                        <Select id="sup-off-cur" value={offerForm.currency} onChange={(e) => setOfferForm((p) => ({ ...p, currency: e.target.value }))}>
+                          {CURRENCIES.map((c) => <option key={c} value={c}>{c}</option>)}
+                        </Select>
+                      </Field>
+                      <Field label="Supplier Code" htmlFor="sup-off-code">
+                        <Input id="sup-off-code" value={offerForm.supplierProductCode} onChange={(e) => setOfferForm((p) => ({ ...p, supplierProductCode: e.target.value }))} />
+                      </Field>
+                      <Field label="Max Capacity" htmlFor="sup-off-cap">
+                        <Input id="sup-off-cap" type="number" min="1" value={offerForm.maxSupplyCapacity} onChange={(e) => setOfferForm((p) => ({ ...p, maxSupplyCapacity: e.target.value }))} placeholder="Unlimited" />
+                      </Field>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <input id="sup-off-pref" type="checkbox" checked={offerForm.isPreferred} onChange={(e) => setOfferForm((p) => ({ ...p, isPreferred: e.target.checked }))} />
+                      <label htmlFor="sup-off-pref" className="text-sm">Mark as Preferred Supplier for this SKU</label>
+                    </div>
+                    <div className="flex justify-end gap-2">
+                      <Button size="sm" variant="secondary" onClick={() => setShowOfferForm(false)}>Cancel</Button>
+                      <Button size="sm" type="submit" loading={offerSubmitting}>Save Offer</Button>
+                    </div>
+                  </form>
+                </Card>
+              )}
+
               <DataTable
                 caption="Products offered by supplier"
                 compact
                 defaultPageSize={5}
                 searchPlaceholder="Search offered products..."
                 columns={[
-                  { key: 'sku', label: 'SKU', sortValue: (r) => r.product?.sku || '', render: (r) => <span className="font-mono-data text-xs">{r.product?.sku}</span> },
+                  {
+                    key: 'sku',
+                    label: 'SKU',
+                    sortValue: (r) => r.product?.sku || '',
+                    render: (r) => (
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        <span className="font-mono-data text-xs">{r.product?.sku}</span>
+                        {r.isPreferred && <Badge tone="success">Preferred</Badge>}
+                      </div>
+                    ),
+                  },
                   { key: 'name', label: 'Product', sortValue: (r) => r.supplierProductName || '', render: (r) => r.supplierProductName },
                   { key: 'price', label: 'Normalized Unit Price', align: 'right', sortValue: (r) => r.normalizedUnitPriceMinor ?? 0, render: (r) => formatCurrency(r.normalizedUnitPriceMinor, r.currency) },
                   { key: 'moq', label: 'MOQ', align: 'right' },
                   { key: 'leadTimeDays', label: 'Lead Time', align: 'right', render: (r) => `${r.leadTimeDays}d` },
+                  {
+                    key: 'actions',
+                    label: 'Actions',
+                    align: 'right',
+                    sortable: false,
+                    render: (r) =>
+                      can(PERMISSIONS.SUPPLIERS_WRITE) ? (
+                        <div className="inline-flex gap-1">
+                          <Button size="sm" variant="ghost" onClick={() => openEditSupplierOffer(r)} aria-label="Edit supplier product offer">
+                            <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
+                          </Button>
+                          <Button size="sm" variant="ghost" onClick={() => handleRemoveSupplierOffer(r)} aria-label="Remove supplier product offer">
+                            <Trash2 className="h-3.5 w-3.5" style={{ color: 'var(--danger-text)' }} aria-hidden="true" />
+                          </Button>
+                        </div>
+                      ) : '—',
+                  },
                 ]}
                 rows={selectedSupplier.productsSupplied || []}
-                emptyMessage="No supplier-product offers linked yet. Link them from Products → click a SKU."
+                emptyMessage="No supplier-product offers linked yet. Click Add Product Offer above or link from Products."
               />
             </div>
             <div>

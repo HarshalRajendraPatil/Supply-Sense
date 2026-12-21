@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { describe, expect, test, vi } from 'vitest';
-import { render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { render, screen, fireEvent, waitFor, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { computeAuditChanges, formatAuditValue } from '@supplysense/utils';
 import { ThemeProvider, useTheme } from '../context/ThemeContext.jsx';
@@ -15,6 +15,8 @@ import { ProductFormModal } from '../features/products/ProductFormModal.jsx';
 import { AuditLogsTab } from '../features/settings/AuditLogsTab.jsx';
 import { DocumentReviewModal } from '../features/documents/DocumentReviewModal.jsx';
 import { JobDetailModal } from '../features/jobs/JobDetailModal.jsx';
+import { DeliveryRevisionsPanel } from '../features/procurement/DeliveryRevisionsPanel.jsx';
+import { RecordSalesModal } from '../features/inventory/RecordSalesModal.jsx';
 import { auditApi, procurementApi, productsApi } from '../api/endpoints.js';
 import {
   createEmptyLineItem,
@@ -116,9 +118,10 @@ describe('Frontend core components & theme system', () => {
       />,
     );
 
-    expect(screen.getByText('Purchase Order: PO-TEST-99')).toBeInTheDocument();
-    expect(screen.getByText('Industrial Sensor X')).toBeInTheDocument();
-    expect(screen.getByText('Confirmed')).toBeInTheDocument();
+    const dialog = screen.getByRole('dialog');
+    expect(within(dialog).getByText('Purchase Order: PO-TEST-99')).toBeInTheDocument();
+    expect(within(dialog).getByText('Industrial Sensor X')).toBeInTheDocument();
+    expect(within(dialog).getByText('Confirmed')).toBeInTheDocument();
   });
 
   test('InvoiceDetailModal renders metadata, line items, and approve/reject actions', () => {
@@ -533,5 +536,197 @@ describe('Frontend core components & theme system', () => {
     expect(screen.getByText('Changed')).toBeInTheDocument();
 
     auditSpy.mockRestore();
+  });
+
+  test('DeliveryRevisionsPanel displays dates, deltas, and cumulative quantities for each revision', () => {
+    render(
+      <DeliveryRevisionsPanel
+        delivery={{
+          revision: 2,
+          revisionHistory: [
+            {
+              revision: 1,
+              eventType: 'initial_receipt',
+              actualDeliveryDate: '2026-12-10T00:00:00.000Z',
+              deliveryStatus: 'partial',
+              receivedIntoInventory: true,
+              totalDelta: 4,
+              totalCumulative: 4,
+              items: [
+                { productId: 'p1', product: { sku: 'SEN-01', canonicalName: 'Sensor X', baseUnit: 'pcs' }, previousQuantity: 0, quantityDelta: 4, cumulativeQuantity: 4, qualityIssue: false },
+              ],
+            },
+            {
+              revision: 2,
+              eventType: 'partial_addition',
+              actualDeliveryDate: '2026-12-14T00:00:00.000Z',
+              deliveryStatus: 'on_time',
+              receivedIntoInventory: true,
+              totalDelta: 6,
+              totalCumulative: 10,
+              items: [
+                { productId: 'p1', product: { sku: 'SEN-01', canonicalName: 'Sensor X', baseUnit: 'pcs' }, previousQuantity: 4, quantityDelta: 6, cumulativeQuantity: 10, qualityIssue: false },
+              ],
+            },
+          ],
+        }}
+      />,
+    );
+
+    expect(screen.getByText('Delivery Revision History (2)')).toBeInTheDocument();
+    expect(screen.getByText('Rev 1')).toBeInTheDocument();
+    expect(screen.getByText('Rev 2')).toBeInTheDocument();
+    expect(screen.getAllByText('+4').length).toBeGreaterThanOrEqual(1);
+    expect(screen.getAllByText('+6').length).toBeGreaterThanOrEqual(1);
+  });
+
+  test('PurchaseOrderDetailModal renders Print PO button and PrintablePurchaseOrder portal', () => {
+    HTMLDialogElement.prototype.showModal = function () { this.open = true; };
+    HTMLDialogElement.prototype.close = function () { this.open = false; };
+    const printSpy = vi.spyOn(window, 'print').mockImplementation(() => {});
+
+    render(
+      <PurchaseOrderDetailModal
+        po={{
+          id: 'po-print-1',
+          orderNumber: 'PO-PRINT-77',
+          status: 'confirmed',
+          currency: 'INR',
+          orderDate: '2026-12-01',
+          promisedDeliveryDate: '2026-12-30',
+          supplier: { name: 'Prime Vendor', code: 'PV-01' },
+          warehouse: { name: 'Mumbai Depot', code: 'MUM-01' },
+          lineItems: [
+            { _id: 'l1', description: 'Industrial Sensor X', quantity: 5, unitPriceMinor: 10000, taxPercent: 18, lineTotalMinor: 59000 },
+          ],
+          subtotalMinor: 50000,
+          taxMinor: 9000,
+          totalAmountMinor: 59000,
+        }}
+        organization={{ name: 'Meridian Industrial', timezone: 'Asia/Kolkata' }}
+        onClose={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByTestId('printable-purchase-order')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Print PO' }));
+    expect(printSpy).toHaveBeenCalledTimes(1);
+    printSpy.mockRestore();
+  });
+
+  test('InvoiceDetailModal shows PO vs Invoice variance card when poComparison has diffs', () => {
+    HTMLDialogElement.prototype.showModal = function () { this.open = true; };
+    HTMLDialogElement.prototype.close = function () { this.open = false; };
+
+    render(
+      <InvoiceDetailModal
+        invoice={{
+          id: 'inv-var-1',
+          invoiceNumber: 'INV-DIFF-1',
+          approvalStatus: 'pending_review',
+          currency: 'INR',
+          invoiceDate: '2026-12-19',
+          supplier: { name: 'Bharat Electronics' },
+          purchaseOrder: { orderNumber: 'PO-100' },
+          lineItems: [],
+          subtotalMinor: 12000,
+          taxMinor: 2160,
+          totalAmountMinor: 14160,
+          poComparison: {
+            orderNumber: 'PO-100',
+            poCurrency: 'INR',
+            invoiceCurrency: 'INR',
+            currencyMismatch: false,
+            poTotalMinor: 11800,
+            invoiceTotalMinor: 14160,
+            totalDiffMinor: 2360,
+            overallStatus: 'has_variance',
+            varianceCount: 1,
+            summary: ['1 item(s) have unit price, discount, or tax differences.'],
+            lines: [
+              {
+                key: 'prod:1',
+                sku: 'SEN-01',
+                description: 'Sensor X',
+                status: 'price_variance',
+                poQuantity: 1,
+                invoiceQuantity: 1,
+                quantityDiff: 0,
+                poUnitPriceMinor: 10000,
+                invoiceUnitPriceMinor: 12000,
+                unitPriceDiffMinor: 2000,
+                poTaxPercent: 18,
+                invoiceTaxPercent: 18,
+                poDiscountPercent: 0,
+                invoiceDiscountPercent: 0,
+                lineTotalDiffMinor: 2360,
+              },
+            ],
+          },
+        }}
+        onClose={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByText(/1 Difference\(s\)/i)).toBeInTheDocument();
+    expect(screen.getByText('Price / Tax Diff')).toBeInTheDocument();
+    expect(screen.getByText('1 item(s) have unit price, discount, or tax differences.')).toBeInTheDocument();
+  });
+
+  test('RecordSalesModal defaults deductInventory checkbox to checked', () => {
+    HTMLDialogElement.prototype.showModal = function () { this.open = true; };
+    HTMLDialogElement.prototype.close = function () { this.open = false; };
+
+    render(
+      <ToastProvider>
+        <RecordSalesModal
+          open
+          products={[{ id: 'p1', sku: 'SEN-01', canonicalName: 'Sensor X' }]}
+          warehouses={[{ id: 'w1', name: 'Mumbai Depot' }]}
+          balances={[{ productId: 'p1', warehouseId: 'w1', onHandQuantity: 25 }]}
+          onClose={vi.fn()}
+        />
+      </ToastProvider>,
+    );
+
+    expect(screen.getByLabelText(/Deduct sold quantity from warehouse inventory/i)).toBeChecked();
+    expect(screen.getByText(/Current on-hand stock at selected warehouse: 25 units/i)).toBeInTheDocument();
+  });
+
+  test('DocumentReviewModal adapts labels & submit actions for quotation and purchase_order types', () => {
+    HTMLDialogElement.prototype.showModal = function () { this.open = true; };
+    HTMLDialogElement.prototype.close = function () { this.open = false; };
+
+    const { rerender } = render(
+      <ToastProvider>
+        <MemoryRouter>
+          <DocumentReviewModal
+            doc={{ id: 'dq', documentType: 'quotation', originalFileName: 'quote.pdf', processingStatus: 'awaiting_review' }}
+            suppliers={[{ id: 's1', name: 'Prime Vendor' }]}
+            warehouses={[{ id: 'w1', name: 'Main Depot' }]}
+            products={[]}
+            canApprove
+            onClose={vi.fn()}
+          />
+        </MemoryRouter>
+      </ToastProvider>,
+    );
+    expect(screen.getByRole('button', { name: 'Approve & Save Quotation' })).toBeInTheDocument();
+
+    rerender(
+      <ToastProvider>
+        <MemoryRouter>
+          <DocumentReviewModal
+            doc={{ id: 'dpo', documentType: 'purchase_order', originalFileName: 'po.pdf', processingStatus: 'awaiting_review' }}
+            suppliers={[{ id: 's1', name: 'Prime Vendor' }]}
+            warehouses={[{ id: 'w1', name: 'Main Depot' }]}
+            products={[]}
+            canApprove
+            onClose={vi.fn()}
+          />
+        </MemoryRouter>
+      </ToastProvider>,
+    );
+    expect(screen.getByRole('button', { name: 'Approve & Create Draft PO' })).toBeInTheDocument();
   });
 });

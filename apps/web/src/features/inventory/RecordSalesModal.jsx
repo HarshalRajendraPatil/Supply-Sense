@@ -5,7 +5,9 @@ import { useToast } from '../../context/ToastContext.jsx';
 import { humanizeLabel } from '../../utils/format.js';
 import { Button, Field, Input, Modal, Select } from '../../components/ui/index.js';
 
-export function RecordSalesModal({ open, onClose, products, warehouses, onSuccess }) {
+const EMPTY_LIST = [];
+
+export function RecordSalesModal({ open, onClose, products, warehouses, balances = EMPTY_LIST, onSuccess }) {
   const toast = useToast();
   const [submitting, setSubmitting] = useState(false);
   const [form, setForm] = useState({
@@ -15,6 +17,7 @@ export function RecordSalesModal({ open, onClose, products, warehouses, onSucces
     quantitySold: '',
     availabilityStatus: 'available',
     sourceReference: 'manual',
+    deductInventory: true,
   });
 
   useEffect(() => {
@@ -27,15 +30,26 @@ export function RecordSalesModal({ open, onClose, products, warehouses, onSucces
     }
   }, [open, products, warehouses]);
 
+  const matchingBalance = balances.find(
+    (b) =>
+      String(b.productId || b.product?.id || '') === String(form.productId) &&
+      String(b.warehouseId || b.warehouse?.id || '') === String(form.warehouseId),
+  );
+
   async function handleSubmit(e) {
     e.preventDefault();
     setSubmitting(true);
     try {
-      await inventoryApi.recordSalesEntry({
+      const res = await inventoryApi.recordSalesEntry({
         ...form,
         quantitySold: Number(form.quantitySold),
+        deductInventory: Boolean(form.deductInventory),
       });
-      toast.success('Sales history entry recorded');
+      toast.success(
+        res.stockUpdated
+          ? 'Sales entry recorded and inventory stock updated automatically'
+          : 'Sales history entry recorded',
+      );
       setForm((prev) => ({ ...prev, quantitySold: '' }));
       onClose();
       onSuccess?.();
@@ -75,6 +89,25 @@ export function RecordSalesModal({ open, onClose, products, warehouses, onSucces
               {AVAILABILITY_STATUSES.map((s) => <option key={s} value={s}>{humanizeLabel(s)}</option>)}
             </Select>
           </Field>
+        </div>
+        <div className="space-y-1.5">
+          <label className="flex items-start gap-2 text-sm cursor-pointer">
+            <input
+              id="se-deduct"
+              type="checkbox"
+              className="mt-0.5"
+              checked={Boolean(form.deductInventory)}
+              onChange={(e) => setForm((p) => ({ ...p, deductInventory: e.target.checked }))}
+            />
+            <span>
+              Deduct sold quantity from warehouse inventory (posts <strong>Issue</strong> movement atomically)
+            </span>
+          </label>
+          <p className="text-xs m-0 pl-6" style={{ color: 'var(--text-muted)' }}>
+            {matchingBalance
+              ? `Current on-hand stock at selected warehouse: ${matchingBalance.onHandQuantity} units.`
+              : 'Uncheck only when backfilling historical sales already accounted for in current stock.'}
+          </p>
         </div>
         <div className="flex justify-end gap-2 pt-2">
           <Button variant="secondary" onClick={onClose}>Cancel</Button>

@@ -185,7 +185,8 @@ export async function downloadDocument(req, res, next) {
 export async function getExtraction(req, res) {
   const doc = await findTenantEntityOrThrow(Document, req.tenant.organizationId, req.params.id, {
     label: 'Document',
-    select: 'documentType originalFileName processingStatus isDuplicate extraction approvedInvoiceId supplierId',
+    select:
+      'documentType originalFileName processingStatus isDuplicate extraction approvedInvoiceId approvedPurchaseOrderId approvedQuotationId approvedDeliveryId supplierId',
   });
   return res.json({ documentId: String(doc._id), ...doc });
 }

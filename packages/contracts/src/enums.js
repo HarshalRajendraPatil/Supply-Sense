@@ -48,6 +48,13 @@ export const PO_STATUSES = Object.freeze([
   'cancelled',
 ]);
 
+export const QUOTATION_STATUSES = Object.freeze([
+  'active',
+  'converted',
+  'expired',
+  'archived',
+]);
+
 export const INVOICE_APPROVAL_STATUSES = Object.freeze([
   'pending_review',
   'approved',

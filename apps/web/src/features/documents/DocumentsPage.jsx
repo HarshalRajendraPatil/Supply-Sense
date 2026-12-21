@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Download, Eye, FileEdit, Upload } from 'lucide-react';
 import { DOCUMENT_TYPES, PERMISSIONS } from '@supplysense/contracts';
-import { documentsApi, procurementApi, productsApi, suppliersApi } from '../../api/endpoints.js';
+import { documentsApi, procurementApi, productsApi, suppliersApi, warehousesApi } from '../../api/endpoints.js';
 import { useAuth } from '../../context/AuthContext.jsx';
 import { useToast } from '../../context/ToastContext.jsx';
 import { useDebounce } from '../../hooks/useDebounce.js';
@@ -50,6 +50,7 @@ export function DocumentsPage() {
   const [page, setPage] = useState(1);
   const [limit, setLimit] = useState(10);
   const [suppliers, setSuppliers] = useState([]);
+  const [warehouses, setWarehouses] = useState([]);
   const [products, setProducts] = useState([]);
   const [purchaseOrders, setPurchaseOrders] = useState([]);
   const [uploadOpen, setUploadOpen] = useState(false);
@@ -65,12 +66,14 @@ export function DocumentsPage() {
 
   const loadRefs = useCallback(async () => {
     try {
-      const [sRes, pRes, poRes] = await Promise.all([
+      const [sRes, wRes, pRes, poRes] = await Promise.all([
         suppliersApi.list({ limit: 100 }),
+        warehousesApi.list(),
         productsApi.list({ limit: 100 }),
         procurementApi.listPurchaseOrders({ limit: 100 }),
       ]);
       setSuppliers(sRes.items || []);
+      setWarehouses(wRes.items || []);
       setProducts(pRes.items || []);
       setPurchaseOrders(poRes.items || []);
     } catch (err) {
@@ -251,7 +254,20 @@ export function DocumentsPage() {
       {/* Upload Modal */}
       <Modal open={uploadOpen} onClose={() => setUploadOpen(false)} title="Upload Procurement Document">
         <form onSubmit={handleUpload} className="space-y-4">
-          <Field label="Document Type" htmlFor="doc-type" required>
+          <Field
+            label="Document Type"
+            htmlFor="doc-type"
+            required
+            hint={
+              uploadForm.documentType === 'invoice'
+                ? 'Routes to Procurement → Invoices after review & approval.'
+                : uploadForm.documentType === 'purchase_order'
+                  ? 'Routes to Procurement → Purchase Orders (Draft PO) after approval.'
+                  : uploadForm.documentType === 'quotation'
+                    ? 'Routes to Procurement → Quotations after approval (can convert to Draft PO later).'
+                    : 'Routes to Procurement → Deliveries (matched to a confirmed/partial PO) after approval.'
+            }
+          >
             <Select id="doc-type" value={uploadForm.documentType} onChange={(e) => setUploadForm((p) => ({ ...p, documentType: e.target.value }))}>
               {DOCUMENT_TYPES.map((t) => <option key={t} value={t}>{humanizeLabel(t)}</option>)}
             </Select>
@@ -281,6 +297,7 @@ export function DocumentsPage() {
       <DocumentReviewModal
         doc={reviewDoc}
         suppliers={suppliers}
+        warehouses={warehouses}
         products={products}
         purchaseOrders={purchaseOrders}
         defaultCurrency={organization?.defaultCurrency || 'INR'}

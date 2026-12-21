@@ -11,6 +11,37 @@ const deliveredItemSubSchema = new mongoose.Schema(
   { _id: false },
 );
 
+const revisionItemSubSchema = new mongoose.Schema(
+  {
+    productId: { type: mongoose.Schema.Types.ObjectId, ref: 'Product', required: true },
+    previousQuantity: { type: Number, required: true, min: 0 },
+    quantityDelta: { type: Number, required: true },
+    cumulativeQuantity: { type: Number, required: true, min: 0 },
+    qualityIssue: { type: Boolean, default: false },
+    notes: { type: String, default: '', maxlength: 300 },
+  },
+  { _id: false },
+);
+
+const deliveryRevisionSubSchema = new mongoose.Schema(
+  {
+    revision: { type: Number, required: true, min: 1 },
+    eventType: {
+      type: String,
+      enum: ['initial_receipt', 'partial_addition', 'edit', 'cancelled'],
+      required: true,
+    },
+    recordedAt: { type: Date, required: true, default: () => new Date() },
+    actualDeliveryDate: { type: Date, required: true },
+    deliveryStatus: { type: String, enum: DELIVERY_STATUSES, required: true },
+    receivedIntoInventory: { type: Boolean, default: false },
+    notes: { type: String, default: '', maxlength: 500 },
+    recordedByUserId: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },
+    items: { type: [revisionItemSubSchema], default: [] },
+  },
+  { _id: false },
+);
+
 const deliverySchema = new mongoose.Schema(
   {
     organizationId: {
@@ -32,6 +63,7 @@ const deliverySchema = new mongoose.Schema(
     receivedIntoInventory: { type: Boolean, default: false },
     notes: { type: String, default: '', maxlength: 500 },
     revision: { type: Number, default: 1, min: 1 },
+    revisionHistory: { type: [deliveryRevisionSubSchema], default: [] },
     recordedByUserId: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },
     updatedByUserId: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },
   },

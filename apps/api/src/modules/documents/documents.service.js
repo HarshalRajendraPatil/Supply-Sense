@@ -9,10 +9,12 @@ import {
   ProcessingJob,
   Product,
   PurchaseOrder,
+  Quotation,
   Supplier,
+  Warehouse,
 } from '../../database/models/index.js';
 import { recordAuditLog } from '../../services/audit.service.js';
-import { createNotification } from '../../services/notification.service.js';
+import { createNotification, queueAlertEmail } from '../../services/notification.service.js';
 import { isQueueConfigured } from '../../services/queue.service.js';
 import { getStorageAdapter, getStorageAdapterForDriver } from '../../services/storage/storageAdapter.js';
 import { badRequest, conflict, notFound, unauthorized } from '../../utils/AppError.js';
@@ -23,6 +25,7 @@ import {
 } from '../../utils/fileValidation.js';
 import { formatPopulatedRef, toPublicDoc } from '../../utils/serialize.js';
 import { assertAllExistInOrg, findTenantEntityOrThrow } from '../../utils/tenantGuards.js';
+import { recordDeliveryInSession } from '../procurement/deliveries.service.js';
 import { computeLineItemsTotals } from '../procurement/procurement.service.js';
 
 export function serializeDocument(doc) {
@@ -317,6 +320,17 @@ export async function updateDocumentExtraction({ organizationId, userId, documen
     doc.supplierId = payload.supplierId;
   }
 
+  if (payload.warehouseId) {
+    await findTenantEntityOrThrow(Warehouse, organizationId, payload.warehouseId, {
+      label: 'Warehouse',
+    });
+  }
+  if (payload.purchaseOrderId) {
+    await findTenantEntityOrThrow(PurchaseOrder, organizationId, payload.purchaseOrderId, {
+      label: 'Purchase order',
+    });
+  }
+
   if (Array.isArray(payload.lineItems)) {
     const productIds = payload.lineItems.map((l) => l.productId).filter(Boolean);
     if (productIds.length > 0) {
@@ -329,8 +343,13 @@ export async function updateDocumentExtraction({ organizationId, userId, documen
     ...prev,
     source: 'manual',
     ...(payload.supplierName !== undefined ? { supplierName: payload.supplierName } : {}),
+    ...(payload.warehouseId !== undefined ? { warehouseId: payload.warehouseId } : {}),
+    ...(payload.purchaseOrderId !== undefined ? { purchaseOrderId: payload.purchaseOrderId } : {}),
     ...(payload.invoiceNumber !== undefined ? { invoiceNumber: payload.invoiceNumber } : {}),
     ...(payload.invoiceDate !== undefined ? { invoiceDate: payload.invoiceDate } : {}),
+    ...(payload.promisedDeliveryDate !== undefined ? { promisedDeliveryDate: payload.promisedDeliveryDate } : {}),
+    ...(payload.validUntil !== undefined ? { validUntil: payload.validUntil } : {}),
+    ...(payload.leadTimeDays !== undefined ? { leadTimeDays: payload.leadTimeDays } : {}),
     ...(payload.paymentTerms !== undefined ? { paymentTerms: payload.paymentTerms } : {}),
     ...(payload.supplierTaxId !== undefined ? { supplierTaxId: payload.supplierTaxId } : {}),
     ...(payload.currency !== undefined ? { currency: payload.currency } : {}),
@@ -378,20 +397,77 @@ export async function updateDocumentExtraction({ organizationId, userId, documen
   return toPublicDoc(doc);
 }
 
-export async function approveDocumentToInvoice({
+async function applyExtractionPatchInSession({ doc, payload, organizationId, userId, session }) {
+  if (!payload.extraction) return;
+  const ext = payload.extraction;
+  if (ext.supplierId !== undefined) {
+    if (ext.supplierId) {
+      await findTenantEntityOrThrow(Supplier, organizationId, ext.supplierId, {
+        label: 'Supplier',
+        session,
+      });
+    }
+    doc.supplierId = ext.supplierId;
+  }
+  if (ext.warehouseId) {
+    await findTenantEntityOrThrow(Warehouse, organizationId, ext.warehouseId, {
+      label: 'Warehouse',
+      session,
+    });
+  }
+  if (ext.purchaseOrderId) {
+    await findTenantEntityOrThrow(PurchaseOrder, organizationId, ext.purchaseOrderId, {
+      label: 'Purchase order',
+      session,
+    });
+  }
+  if (Array.isArray(ext.lineItems)) {
+    const productIds = ext.lineItems.map((l) => l.productId).filter(Boolean);
+    if (productIds.length > 0) {
+      await assertAllExistInOrg(Product, organizationId, productIds, 'product', session);
+    }
+  }
+  const prevExt = doc.extraction?.toObject?.() || {};
+  doc.extraction = {
+    ...prevExt,
+    source: 'manual',
+    ...(ext.supplierName !== undefined ? { supplierName: ext.supplierName } : {}),
+    ...(ext.warehouseId !== undefined ? { warehouseId: ext.warehouseId } : {}),
+    ...(ext.purchaseOrderId !== undefined ? { purchaseOrderId: ext.purchaseOrderId } : {}),
+    ...(ext.invoiceNumber !== undefined ? { invoiceNumber: ext.invoiceNumber } : {}),
+    ...(ext.invoiceDate !== undefined ? { invoiceDate: ext.invoiceDate } : {}),
+    ...(ext.promisedDeliveryDate !== undefined ? { promisedDeliveryDate: ext.promisedDeliveryDate } : {}),
+    ...(ext.validUntil !== undefined ? { validUntil: ext.validUntil } : {}),
+    ...(ext.leadTimeDays !== undefined ? { leadTimeDays: ext.leadTimeDays } : {}),
+    ...(ext.paymentTerms !== undefined ? { paymentTerms: ext.paymentTerms } : {}),
+    ...(ext.supplierTaxId !== undefined ? { supplierTaxId: ext.supplierTaxId } : {}),
+    ...(ext.currency !== undefined ? { currency: ext.currency } : {}),
+    ...(ext.lineItems !== undefined ? { lineItems: ext.lineItems } : {}),
+    ...(ext.notes !== undefined ? { notes: ext.notes } : {}),
+    reviewedByUserId: userId,
+    reviewedAt: new Date(),
+  };
+}
+
+export async function approveDocumentToTarget({
   organizationId,
   userId,
   documentId,
   payload,
   correlationId,
 }) {
-  return withTransaction(async (session) => {
+  const txResult = await withTransaction(async (session) => {
     const doc = await findTenantEntityOrThrow(Document, organizationId, documentId, {
       label: 'Document',
       lean: false,
       session,
     });
-    if (doc.processingStatus === 'completed' && doc.approvedInvoiceId) {
+    const alreadyLinked =
+      doc.approvedInvoiceId ||
+      doc.approvedPurchaseOrderId ||
+      doc.approvedQuotationId ||
+      doc.approvedDeliveryId;
+    if (doc.processingStatus === 'completed' && alreadyLinked) {
       throw conflict('Document has already been approved', 'ALREADY_APPROVED');
     }
     if (doc.processingStatus === 'rejected') {
@@ -404,40 +480,282 @@ export async function approveDocumentToInvoice({
       );
     }
 
-    if (payload.extraction) {
-      const ext = payload.extraction;
-      if (ext.supplierId !== undefined) {
-        if (ext.supplierId) {
-          await findTenantEntityOrThrow(Supplier, organizationId, ext.supplierId, {
-            label: 'Supplier',
-            session,
-          });
-        }
-        doc.supplierId = ext.supplierId;
+    await applyExtractionPatchInSession({ doc, payload, organizationId, userId, session });
+
+    const finishJobs = () =>
+      ProcessingJob.updateMany(
+        {
+          organizationId,
+          entityType: 'document',
+          entityId: doc._id,
+          status: { $in: ['queued', 'running', 'awaiting_review'] },
+        },
+        { $set: { status: 'completed', completedAt: new Date() } },
+        { session },
+      );
+
+    // 1. Purchase Order document -> Draft PO in Procurement -> Purchase Orders
+    if (doc.documentType === 'purchase_order') {
+      const supplierId = payload.supplierId || doc.supplierId;
+      const warehouseId = payload.warehouseId || doc.extraction?.warehouseId;
+      const orderNumber = payload.orderNumber || payload.invoiceNumber || doc.extraction?.invoiceNumber;
+      const orderDate = payload.invoiceDate || doc.extraction?.invoiceDate || new Date().toISOString();
+      const promisedDate = payload.promisedDeliveryDate || doc.extraction?.promisedDeliveryDate;
+      const lineItems = doc.extraction?.lineItems || [];
+
+      if (!supplierId || !warehouseId || !orderNumber || !promisedDate || lineItems.length === 0) {
+        throw badRequest(
+          'Supplier, warehouse, PO number, promised delivery date, and at least one line item are required before approval',
+          'INCOMPLETE_EXTRACTION',
+        );
       }
-      if (Array.isArray(ext.lineItems)) {
-        const productIds = ext.lineItems.map((l) => l.productId).filter(Boolean);
-        if (productIds.length > 0) {
-          await assertAllExistInOrg(Product, organizationId, productIds, 'product', session);
-        }
+
+      const [supplier, warehouse] = await Promise.all([
+        findTenantEntityOrThrow(Supplier, organizationId, String(supplierId), { label: 'Supplier', session }),
+        findTenantEntityOrThrow(Warehouse, organizationId, String(warehouseId), { label: 'Warehouse', session }),
+      ]);
+      if (supplier.status === 'archived') {
+        throw badRequest('Cannot create a PO for an archived supplier', 'SUPPLIER_ARCHIVED');
       }
-      const prevExt = doc.extraction?.toObject?.() || {};
-      doc.extraction = {
-        ...prevExt,
-        source: 'manual',
-        ...(ext.supplierName !== undefined ? { supplierName: ext.supplierName } : {}),
-        ...(ext.invoiceNumber !== undefined ? { invoiceNumber: ext.invoiceNumber } : {}),
-        ...(ext.invoiceDate !== undefined ? { invoiceDate: ext.invoiceDate } : {}),
-        ...(ext.paymentTerms !== undefined ? { paymentTerms: ext.paymentTerms } : {}),
-        ...(ext.supplierTaxId !== undefined ? { supplierTaxId: ext.supplierTaxId } : {}),
-        ...(ext.currency !== undefined ? { currency: ext.currency } : {}),
-        ...(ext.lineItems !== undefined ? { lineItems: ext.lineItems } : {}),
-        ...(ext.notes !== undefined ? { notes: ext.notes } : {}),
-        reviewedByUserId: userId,
-        reviewedAt: new Date(),
+      if (warehouse.status === 'archived') {
+        throw badRequest('Cannot create a PO for an archived warehouse', 'WAREHOUSE_ARCHIVED');
+      }
+
+      const normalizedOrderNumber = normalizeDocumentIdentifier(orderNumber);
+      const dupPo = await PurchaseOrder.findOne({ organizationId, normalizedOrderNumber })
+        .session(session)
+        .lean();
+      if (dupPo) {
+        throw conflict(`Purchase order "${orderNumber}" already exists`, 'DUPLICATE_PO');
+      }
+
+      const totals = computeLineItemsTotals(
+        lineItems.map((l) => ({
+          productId: l.productId || null,
+          description: l.description,
+          quantity: l.quantity,
+          unit: l.unit || 'unit',
+          unitPriceMinor: l.unitPriceMinor,
+          discountPercent: l.discountPercent || 0,
+          taxPercent: l.taxPercent || 0,
+        })),
+      );
+
+      const [po] = await PurchaseOrder.create(
+        [
+          {
+            organizationId,
+            supplierId: supplier._id,
+            warehouseId: warehouse._id,
+            orderNumber,
+            normalizedOrderNumber,
+            orderDate: new Date(orderDate),
+            promisedDeliveryDate: new Date(promisedDate),
+            status: 'draft',
+            currency: payload.currency || doc.extraction?.currency || 'INR',
+            lineItems: totals.lineItems,
+            subtotalMinor: totals.subtotalMinor,
+            taxMinor: totals.taxMinor,
+            totalAmountMinor: totals.totalAmountMinor,
+            notes: payload.notes || doc.extraction?.notes || '',
+            createdByUserId: userId,
+          },
+        ],
+        { session },
+      );
+
+      doc.supplierId = supplier._id;
+      doc.processingStatus = 'completed';
+      doc.approvedPurchaseOrderId = po._id;
+      await doc.save({ session });
+      await finishJobs();
+
+      await recordAuditLog(
+        {
+          organizationId,
+          userId,
+          entityType: 'document',
+          entityId: String(doc._id),
+          action: 'document_approved_to_po',
+          afterState: { purchaseOrderId: String(po._id), orderNumber },
+          correlationId,
+        },
+        session,
+      );
+
+      return {
+        document: toPublicDoc(doc),
+        routedTo: 'purchase_orders',
+        purchaseOrder: toPublicDoc(po),
+        pendingAlerts: [],
       };
     }
 
+    // 2. Quotation document -> Quotation in Procurement -> Quotations
+    if (doc.documentType === 'quotation') {
+      const supplierId = payload.supplierId || doc.supplierId;
+      const quotationNumber = payload.quotationNumber || payload.invoiceNumber || doc.extraction?.invoiceNumber;
+      const quotationDate = payload.invoiceDate || doc.extraction?.invoiceDate || new Date().toISOString();
+      const validUntil = payload.validUntil !== undefined ? payload.validUntil : doc.extraction?.validUntil;
+      const leadTimeDays = payload.leadTimeDays !== undefined ? payload.leadTimeDays : doc.extraction?.leadTimeDays;
+      const lineItems = doc.extraction?.lineItems || [];
+
+      if (!supplierId || !quotationNumber || lineItems.length === 0) {
+        throw badRequest(
+          'Supplier, quotation number, and at least one line item are required before approval',
+          'INCOMPLETE_EXTRACTION',
+        );
+      }
+
+      const supplier = await findTenantEntityOrThrow(Supplier, organizationId, String(supplierId), {
+        label: 'Supplier',
+        session,
+      });
+      const normalizedQuotationNumber = normalizeDocumentIdentifier(quotationNumber);
+      const dupQuote = await Quotation.findOne({
+        organizationId,
+        supplierId: supplier._id,
+        normalizedQuotationNumber,
+      })
+        .session(session)
+        .lean();
+      if (dupQuote) {
+        throw conflict(
+          `Quotation "${quotationNumber}" already exists for supplier "${supplier.name}"`,
+          'DUPLICATE_QUOTATION',
+        );
+      }
+
+      const totals = computeLineItemsTotals(
+        lineItems.map((l) => ({
+          productId: l.productId || null,
+          description: l.description,
+          quantity: l.quantity,
+          unit: l.unit || 'unit',
+          unitPriceMinor: l.unitPriceMinor,
+          discountPercent: l.discountPercent || 0,
+          taxPercent: l.taxPercent || 0,
+        })),
+      );
+
+      const [quotation] = await Quotation.create(
+        [
+          {
+            organizationId,
+            supplierId: supplier._id,
+            documentId: doc._id,
+            quotationNumber,
+            normalizedQuotationNumber,
+            quotationDate: new Date(quotationDate),
+            validUntil: validUntil ? new Date(validUntil) : null,
+            leadTimeDays: leadTimeDays ?? null,
+            paymentTerms: doc.extraction?.paymentTerms || 'Net 30',
+            currency: payload.currency || doc.extraction?.currency || 'INR',
+            lineItems: totals.lineItems,
+            subtotalMinor: totals.subtotalMinor,
+            taxMinor: totals.taxMinor,
+            totalAmountMinor: totals.totalAmountMinor,
+            status: 'active',
+            notes: payload.notes || doc.extraction?.notes || '',
+            approvedByUserId: userId,
+            approvedAt: new Date(),
+          },
+        ],
+        { session },
+      );
+
+      doc.supplierId = supplier._id;
+      doc.processingStatus = 'completed';
+      doc.approvedQuotationId = quotation._id;
+      await doc.save({ session });
+      await finishJobs();
+
+      await recordAuditLog(
+        {
+          organizationId,
+          userId,
+          entityType: 'document',
+          entityId: String(doc._id),
+          action: 'document_approved_to_quotation',
+          afterState: { quotationId: String(quotation._id), quotationNumber },
+          correlationId,
+        },
+        session,
+      );
+
+      return {
+        document: toPublicDoc(doc),
+        routedTo: 'quotations',
+        quotation: toPublicDoc(quotation),
+        pendingAlerts: [],
+      };
+    }
+
+    // 3. Delivery Receipt document -> Delivery record in Procurement -> Deliveries
+    if (doc.documentType === 'delivery_receipt') {
+      const poId = payload.purchaseOrderId || doc.extraction?.purchaseOrderId;
+      const actualDeliveryDate =
+        payload.actualDeliveryDate || payload.invoiceDate || doc.extraction?.invoiceDate || new Date().toISOString().slice(0, 10);
+      const rawLines = doc.extraction?.lineItems || [];
+      const deliveredItems = rawLines
+        .filter((l) => l.productId)
+        .map((l) => ({
+          productId: String(l.productId),
+          quantityDelivered: Number(l.quantity || 0),
+          qualityIssue: false,
+          notes: l.description ? l.description.slice(0, 300) : '',
+        }));
+
+      if (!poId || deliveredItems.length === 0) {
+        throw badRequest(
+          'A confirmed/partial purchase order and at least one product-linked delivered item are required',
+          'INCOMPLETE_EXTRACTION',
+        );
+      }
+
+      const delResult = await recordDeliveryInSession(
+        {
+          organizationId,
+          userId,
+          correlationId,
+          purchaseOrderId: String(poId),
+          actualDeliveryDate,
+          deliveredItems,
+          receiveIntoInventory: payload.receiveIntoInventory !== false,
+          isCancelled: false,
+          notes: payload.notes || doc.extraction?.notes || `From delivery receipt ${doc.originalFileName}`,
+        },
+        session,
+      );
+
+      doc.supplierId = delResult.delivery.supplierId;
+      doc.processingStatus = 'completed';
+      doc.approvedDeliveryId = delResult.delivery._id;
+      await doc.save({ session });
+      await finishJobs();
+
+      await recordAuditLog(
+        {
+          organizationId,
+          userId,
+          entityType: 'document',
+          entityId: String(doc._id),
+          action: 'document_approved_to_delivery',
+          afterState: { deliveryId: String(delResult.delivery._id), purchaseOrderId: String(poId) },
+          correlationId,
+        },
+        session,
+      );
+
+      return {
+        document: toPublicDoc(doc),
+        routedTo: 'deliveries',
+        delivery: toPublicDoc(delResult.delivery),
+        pendingAlerts: delResult.pendingAlerts || [],
+      };
+    }
+
+    // 4. Default: Invoice document -> Invoice in Procurement -> Invoices
     const supplierId = payload.supplierId || doc.supplierId;
     const invoiceNumber = payload.invoiceNumber || doc.extraction?.invoiceNumber;
     const invoiceDate = payload.invoiceDate || doc.extraction?.invoiceDate || new Date().toISOString();
@@ -456,13 +774,12 @@ export async function approveDocumentToInvoice({
     });
 
     let linkedPoId = null;
-    if (payload.purchaseOrderId) {
-      const po = await findTenantEntityOrThrow(
-        PurchaseOrder,
-        organizationId,
-        String(payload.purchaseOrderId),
-        { label: 'Purchase order', session },
-      );
+    if (payload.purchaseOrderId || doc.extraction?.purchaseOrderId) {
+      const targetPoId = String(payload.purchaseOrderId || doc.extraction?.purchaseOrderId);
+      const po = await findTenantEntityOrThrow(PurchaseOrder, organizationId, targetPoId, {
+        label: 'Purchase order',
+        session,
+      });
       if (String(po.supplierId) !== String(supplier._id)) {
         throw badRequest(
           'Linked purchase order belongs to a different supplier',
@@ -530,17 +847,7 @@ export async function approveDocumentToInvoice({
     doc.processingStatus = 'completed';
     doc.approvedInvoiceId = invoice._id;
     await doc.save({ session });
-
-    await ProcessingJob.updateMany(
-      {
-        organizationId,
-        entityType: 'document',
-        entityId: doc._id,
-        status: { $in: ['queued', 'running', 'awaiting_review'] },
-      },
-      { $set: { status: 'completed', completedAt: new Date() } },
-      { session },
-    );
+    await finishJobs();
 
     await recordAuditLog(
       {
@@ -555,9 +862,22 @@ export async function approveDocumentToInvoice({
       session,
     );
 
-    return { document: toPublicDoc(doc), invoice: toPublicDoc(invoice) };
+    return {
+      document: toPublicDoc(doc),
+      routedTo: 'invoices',
+      invoice: toPublicDoc(invoice),
+      pendingAlerts: [],
+    };
   });
+
+  for (const alert of txResult.pendingAlerts || []) {
+    await queueAlertEmail(alert);
+  }
+  const { pendingAlerts: _ignored, ...publicResult } = txResult;
+  return publicResult;
 }
+
+export const approveDocumentToInvoice = approveDocumentToTarget;
 
 export async function rejectDocumentReview({
   organizationId,
@@ -572,7 +892,13 @@ export async function rejectDocumentReview({
       lean: false,
       session,
     });
-    if (doc.processingStatus === 'completed' && doc.approvedInvoiceId) {
+    if (
+      doc.processingStatus === 'completed' &&
+      (doc.approvedInvoiceId ||
+        doc.approvedPurchaseOrderId ||
+        doc.approvedQuotationId ||
+        doc.approvedDeliveryId)
+    ) {
       throw conflict('Approved document cannot be rejected', 'ALREADY_APPROVED');
     }
     if (doc.processingStatus === 'rejected') {

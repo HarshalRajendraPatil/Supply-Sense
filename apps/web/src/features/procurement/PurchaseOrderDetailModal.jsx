@@ -1,6 +1,8 @@
-import { Archive, RotateCcw, Truck } from 'lucide-react';
+import { Archive, Printer, RotateCcw, Truck } from 'lucide-react';
 import { formatCurrency, formatDate } from '../../utils/format.js';
 import { Badge, Button, Card, DataTable, Modal, StatusBadge } from '../../components/ui/index.js';
+import { DeliveryRevisionsPanel } from './DeliveryRevisionsPanel.jsx';
+import { PrintablePurchaseOrder } from './PrintablePurchaseOrder.jsx';
 
 function getItemDeliveryStatus(line, poStatus) {
   if (line.deliveryStatus) return line.deliveryStatus;
@@ -14,6 +16,7 @@ function getItemDeliveryStatus(line, poStatus) {
 
 export function PurchaseOrderDetailModal({
   po,
+  organization = null,
   timezone = 'Asia/Kolkata',
   canWrite = false,
   onReceiveDelivery,
@@ -193,8 +196,20 @@ export function PurchaseOrderDetailModal({
             </Card>
           </div>
 
-          {(canReceive || canArchive || canRestore) && (
-            <div className="flex flex-wrap justify-end gap-2 pt-2 border-t" style={{ borderColor: 'var(--border-subtle)' }}>
+          {po.delivery && (
+            <DeliveryRevisionsPanel delivery={po.delivery} timezone={timezone} />
+          )}
+
+          <div className="flex flex-wrap justify-between items-center gap-2 pt-2 border-t" style={{ borderColor: 'var(--border-subtle)' }}>
+            <Button
+              variant="secondary"
+              onClick={() => window.print()}
+            >
+              <Printer className="h-4 w-4" aria-hidden="true" />
+              Print PO
+            </Button>
+
+            <div className="flex flex-wrap justify-end gap-2">
               {canReceive && (
                 <Button
                   variant="secondary"
@@ -232,9 +247,10 @@ export function PurchaseOrderDetailModal({
                 </Button>
               )}
             </div>
-          )}
+          </div>
         </div>
       )}
+      {po && <PrintablePurchaseOrder po={po} organization={organization || { timezone }} />}
     </Modal>
   );
 }

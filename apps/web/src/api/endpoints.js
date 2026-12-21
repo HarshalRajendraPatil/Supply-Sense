@@ -152,6 +152,16 @@ export const procurementApi = {
   getDelivery: (id) => apiRequest(`/deliveries/${id}`),
   recordDelivery: (body) => apiRequest('/deliveries', { method: 'POST', body }),
   updateDelivery: (id, body) => apiRequest(`/deliveries/${id}`, { method: 'PATCH', body }),
+  listQuotations: (params = 50) => {
+    const qs = toQueryString(params);
+    return apiRequest(`/quotations${qs ? `?${qs}` : ''}`);
+  },
+  getQuotation: (id) => apiRequest(`/quotations/${id}`),
+  createQuotation: (body) => apiRequest('/quotations', { method: 'POST', body }),
+  convertQuotationToPo: (id, body) =>
+    apiRequest(`/quotations/${id}/convert-to-po`, { method: 'POST', body }),
+  updateQuotationStatus: (id, status) =>
+    apiRequest(`/quotations/${id}/status`, { method: 'PATCH', body: { status } }),
 };
 
 export const documentsApi = {

@@ -6,7 +6,7 @@ import {
   PERMISSIONS,
   updateInvoiceApprovalSchema,
 } from '@supplysense/contracts';
-import { escapeRegExp, normalizeDocumentIdentifier } from '@supplysense/utils';
+import { computeInvoicePoComparison, escapeRegExp, normalizeDocumentIdentifier } from '@supplysense/utils';
 import { Document, Invoice, Product, PurchaseOrder, Supplier } from '../../database/models/index.js';
 import { authenticate } from '../../middleware/auth.js';
 import { requirePermission } from '../../middleware/rbac.js';
@@ -75,7 +75,7 @@ router.get(
     const [items, total] = await Promise.all([
       Invoice.find(filter)
         .populate('supplierId', 'name code')
-        .populate('purchaseOrderId', 'orderNumber')
+        .populate('purchaseOrderId', 'orderNumber status supplierId currency subtotalMinor taxMinor totalAmountMinor lineItems')
         .sort(sort)
         .skip((page - 1) * limit)
         .limit(limit)
@@ -85,14 +85,32 @@ router.get(
 
     return res.json(
       buildPaginatedResponse({
-        items: items.map((inv) => ({
-          ...inv,
-          id: String(inv._id),
-          supplier: inv.supplierId ? { ...inv.supplierId, id: String(inv.supplierId._id) } : null,
-          purchaseOrder: inv.purchaseOrderId
-            ? { ...inv.purchaseOrderId, id: String(inv.purchaseOrderId._id) }
-            : null,
-        })),
+        items: items.map((inv) => {
+          const poObj = inv.purchaseOrderId && typeof inv.purchaseOrderId === 'object' ? inv.purchaseOrderId : null;
+          const cmp = poObj ? computeInvoicePoComparison(inv, poObj) : null;
+          return {
+            ...inv,
+            id: String(inv._id),
+            supplier: inv.supplierId ? { ...inv.supplierId, id: String(inv.supplierId._id) } : null,
+            purchaseOrder: poObj
+              ? {
+                  id: String(poObj._id),
+                  orderNumber: poObj.orderNumber,
+                  status: poObj.status,
+                  currency: poObj.currency,
+                  totalAmountMinor: poObj.totalAmountMinor,
+                }
+              : null,
+            poVarianceSummary: cmp
+              ? {
+                  overallStatus: cmp.overallStatus,
+                  varianceCount: cmp.varianceCount,
+                  totalDiffMinor: cmp.totalDiffMinor,
+                  currencyMismatch: cmp.currencyMismatch,
+                }
+              : null,
+          };
+        }),
         total,
         page,
         limit,
@@ -200,21 +218,37 @@ router.get(
       organizationId: req.tenant.organizationId,
     })
       .populate('supplierId', 'name code email phone')
-      .populate('purchaseOrderId', 'orderNumber status')
+      .populate({
+        path: 'purchaseOrderId',
+        select: 'orderNumber status supplierId currency subtotalMinor taxMinor totalAmountMinor lineItems',
+        populate: { path: 'lineItems.productId', select: 'sku canonicalName baseUnit' },
+      })
       .populate('documentId', 'originalFileName documentType processingStatus')
       .populate('approvedByUserId', 'name email')
       .populate('lineItems.productId', 'sku canonicalName baseUnit')
       .lean();
     if (!invoice) throw notFound('Invoice not found');
 
+    const poObj = invoice.purchaseOrderId && typeof invoice.purchaseOrderId === 'object' ? invoice.purchaseOrderId : null;
+    const poComparison = poObj ? computeInvoicePoComparison(invoice, poObj) : null;
+
     return res.json({
       invoice: {
         ...invoice,
         id: String(invoice._id),
         supplier: invoice.supplierId ? { ...invoice.supplierId, id: String(invoice.supplierId._id) } : null,
-        purchaseOrder: invoice.purchaseOrderId
-          ? { ...invoice.purchaseOrderId, id: String(invoice.purchaseOrderId._id) }
+        purchaseOrder: poObj
+          ? {
+              id: String(poObj._id),
+              orderNumber: poObj.orderNumber,
+              status: poObj.status,
+              currency: poObj.currency,
+              subtotalMinor: poObj.subtotalMinor,
+              taxMinor: poObj.taxMinor,
+              totalAmountMinor: poObj.totalAmountMinor,
+            }
           : null,
+        poComparison,
         document: invoice.documentId ? { ...invoice.documentId, id: String(invoice.documentId._id) } : null,
         approvedBy: invoice.approvedByUserId
           ? { ...invoice.approvedByUserId, id: String(invoice.approvedByUserId._id) }

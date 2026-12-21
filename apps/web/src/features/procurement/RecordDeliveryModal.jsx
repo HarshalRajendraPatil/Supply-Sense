@@ -3,6 +3,7 @@ import { CheckCheck } from 'lucide-react';
 import { procurementApi } from '../../api/endpoints.js';
 import { useToast } from '../../context/ToastContext.jsx';
 import { Badge, Button, Card, Field, Input, Modal, Select, StatusBadge } from '../../components/ui/index.js';
+import { DeliveryRevisionsPanel } from './DeliveryRevisionsPanel.jsx';
 
 function todayIso() {
   return new Date().toISOString().slice(0, 10);
@@ -526,6 +527,10 @@ export function RecordDeliveryModal({
             </span>
           </label>
         </div>
+
+        {isEditMode && existingDelivery && (
+          <DeliveryRevisionsPanel delivery={existingDelivery} title="Previous Delivery Revisions" />
+        )}
 
         <div className="flex justify-end gap-2 pt-2">
           <Button variant="secondary" onClick={onClose}>Cancel</Button>

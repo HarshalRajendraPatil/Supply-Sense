@@ -209,6 +209,7 @@ async function run() {
     process.env.PORT = String(API_PORT);
     process.env.STORAGE_DRIVER = 'local';
     process.env.LOCAL_STORAGE_DIR = STORAGE_DIR;
+    process.env.NODE_ENV = 'test';
     process.env.RATE_LIMIT_PREFIX = `e2e-${Date.now()}`;
     process.env.JWT_ACCESS_SECRET = 'e2e-ephemeral-access-secret-key-min-32-chars-ok';
     process.env.STORAGE_SIGNING_SECRET = 'e2e-ephemeral-storage-secret-key-min-32-chars-ok';
@@ -729,7 +730,7 @@ async function run() {
       }
 
       // Open PO detail modal -> verify item delivery statuses + archive + restore
-      await page.locator('table tbody tr', { hasText: 'PO-E2E-MULTI-01' }).first().getByRole('button', { name: 'PO-E2E-MULTI-01' }).click();
+      await page.locator('table tbody tr', { hasText: 'PO-E2E-MULTI-01' }).first().getByRole('button', { name: 'PO-E2E-MULTI-01', exact: true }).click();
       await page.waitForSelector('dialog[open]', { timeout: 5000 });
       const completedPoDlg = await page.locator('dialog[open]').innerText();
       if (completedPoDlg.toUpperCase().includes('DELIVERY STATUS') && completedPoDlg.toUpperCase().includes('RECEIVED')) {
@@ -802,6 +803,222 @@ async function run() {
       fail('Audit Logs diff modal missing spec change', auditDlgText.slice(0, 300));
     }
     await page.keyboard.press('Escape');
+
+    // 7d. New enhancements live verification + screenshots (Items 1, 3, 4, 5 Light/Dark Print, 6, 7)
+    await setTheme(page, 'light');
+    await page.setViewportSize({ width: 1440, height: 900 });
+
+    // (Item 4) Add a product offer directly from Supplier Detail modal
+    await page.goto(`${WEB_ORIGIN}/suppliers`, { waitUntil: 'networkidle' });
+    await waitForPageSettled(page);
+    await page.locator('table tbody tr').first().locator('button').first().click();
+    await page.waitForSelector('dialog[open]', { timeout: 5000 });
+    await waitForPageSettled(page);
+    await page.locator('dialog[open]').getByRole('button', { name: 'Add Product Offer' }).click();
+    await page.fill('#sup-off-name', 'Supplier-Side Offer E2E');
+    await page.fill('#sup-off-price', '199.50');
+    await page.fill('#sup-off-moq', '5');
+    await page.fill('#sup-off-lead', '4');
+    await page.locator('dialog[open]').getByRole('button', { name: 'Save Offer' }).click();
+    await waitForPageSettled(page);
+    await page.locator('dialog[open]').getByPlaceholder('Search offered products...').fill('Supplier-Side Offer E2E');
+    await page.waitForTimeout(250);
+    await page.locator('dialog[open]').getByText('Supplier-Side Offer E2E').waitFor({ timeout: 5000 }).catch(() => {});
+    const supOfferText = await page.locator('dialog[open]').innerText();
+    if (supOfferText.includes('Supplier-Side Offer E2E')) {
+      pass('Supplier Detail modal added product offer cleanly');
+    } else {
+      fail('Supplier Detail modal failed to save product offer', supOfferText.slice(0, 300));
+    }
+    await shot(page, '13_supplier_detail_add_offer.png');
+    await page.keyboard.press('Escape');
+
+    // (Item 1) Create a PO, confirm it, record 2 partial deliveries on different dates, inspect revision history
+    await page.goto(`${WEB_ORIGIN}/procurement?tab=purchase-orders`, { waitUntil: 'networkidle' });
+    await waitForPageSettled(page);
+    await page.getByRole('button', { name: /New PO/i }).click();
+    await page.waitForSelector('dialog[open]', { timeout: 5000 });
+    await page.fill('#po-num', 'PO-ENH-REV-1');
+    await page.locator('#po-sup').selectOption({ index: 1 });
+    await page.locator('#po-wh').selectOption({ index: 1 });
+    await page.fill('#po-date', '2026-12-28');
+    await page.locator('#po-line-prod-0').selectOption({ index: 1 });
+    await page.fill('#po-line-qty-0', '10');
+    await page.fill('#po-line-price-0', '250');
+    await page.getByRole('button', { name: 'Create Draft PO' }).click();
+    await page.waitForSelector('dialog[open]', { state: 'detached', timeout: 7000 });
+    await waitForPageSettled(page);
+    const enhPoRow = page.locator('table tbody tr', { hasText: 'PO-ENH-REV-1' });
+    await enhPoRow.getByRole('button', { name: 'Confirm' }).click();
+    await waitForPageSettled(page);
+
+    // First partial receipt: 4 units on 2026-12-10
+    await page.getByRole('button', { name: 'Record Delivery' }).click();
+    await page.waitForSelector('dialog[open]', { timeout: 5000 });
+    const enhPoOptionValue = await page.locator('#del-po option', { hasText: 'PO-ENH-REV-1' }).getAttribute('value');
+    await page.locator('#del-po').selectOption(enhPoOptionValue);
+    await waitForPageSettled(page);
+    await page.fill('#del-date', '2026-12-10');
+    await page.fill('#del-qty-0', '4');
+    await page.fill('#del-notes', 'Batch 1');
+    await page.getByRole('button', { name: 'Save Delivery' }).click();
+    await page.waitForSelector('dialog[open]', { state: 'detached', timeout: 7000 });
+    await waitForPageSettled(page);
+
+    // Second partial receipt: +6 units on 2026-12-15
+    await page.getByRole('button', { name: 'Record Delivery' }).click();
+    await page.waitForSelector('dialog[open]', { timeout: 5000 });
+    await page.locator('#del-po').selectOption(enhPoOptionValue);
+    await waitForPageSettled(page);
+    await page.fill('#del-date', '2026-12-15');
+    await page.fill('#del-qty-0', '10');
+    await page.fill('#del-notes', 'Batch 2 final');
+    await page.getByRole('button', { name: 'Update Delivery' }).click();
+    await page.waitForSelector('dialog[open]', { state: 'detached', timeout: 7000 });
+    await waitForPageSettled(page);
+
+    await page.getByRole('tab', { name: /Deliveries/i }).click();
+    await waitForPageSettled(page);
+    const enhDelRow = page.locator('table tbody tr', { hasText: 'PO-ENH-REV-1' });
+    await enhDelRow.getByRole('button', { name: /View delivery revisions for PO-ENH-REV-1/i }).click();
+    await page.waitForSelector('dialog[open]', { timeout: 5000 });
+    await waitForPageSettled(page);
+    const revDlgText = await page.locator('dialog[open]').innerText();
+    if (revDlgText.includes('Rev 1') && revDlgText.includes('Rev 2') && revDlgText.includes('+4') && revDlgText.includes('+6')) {
+      pass('Delivery Revisions modal shows both revision dates and quantities received (+4, +6)');
+    } else {
+      fail('Delivery Revisions modal missing expected revisions', revDlgText.slice(0, 350));
+    }
+    await shot(page, '11_delivery_revisions_history.png');
+    await page.keyboard.press('Escape');
+
+    // (Item 5) Print PO verification in BOTH Light and Dark mode!
+    await page.getByRole('tab', { name: /Purchase Orders/i }).click();
+    await waitForPageSettled(page);
+    await page.getByRole('button', { name: 'PO-ENH-REV-1', exact: true }).click();
+    await page.waitForSelector('dialog[open]', { timeout: 5000 });
+    await waitForPageSettled(page);
+    // Light mode print capture
+    await page.emulateMedia({ media: 'print' });
+    await page.waitForTimeout(200);
+    const lightPrintBg = await page.evaluate(() => getComputedStyle(document.querySelector('[data-testid="printable-purchase-order"]')).backgroundColor);
+    await shot(page, '14_po_print_from_light.png');
+    await page.emulateMedia({ media: 'screen' });
+    // Dark mode modal + dark mode print capture (setTheme reloads page, so reopen modal)
+    await page.keyboard.press('Escape');
+    await setTheme(page, 'dark');
+    await page.goto(`${WEB_ORIGIN}/procurement?tab=purchase-orders`, { waitUntil: 'networkidle' });
+    await waitForPageSettled(page);
+    await page.getByRole('button', { name: 'PO-ENH-REV-1', exact: true }).click();
+    await page.waitForSelector('dialog[open]', { timeout: 5000 });
+    await waitForPageSettled(page);
+    await shot(page, '18_po_modal_dark.png');
+    await page.emulateMedia({ media: 'print' });
+    await page.waitForTimeout(200);
+    const darkPrintBg = await page.evaluate(() => getComputedStyle(document.querySelector('[data-testid="printable-purchase-order"]')).backgroundColor);
+    await shot(page, '15_po_print_from_dark.png');
+    await page.pdf({ path: path.join(ARTIFACTS_DIR, 'po_from_dark.pdf'), format: 'A4', printBackground: true });
+    await page.emulateMedia({ media: 'screen' });
+    if (lightPrintBg === 'rgb(255, 255, 255)' && darkPrintBg === 'rgb(255, 255, 255)') {
+      pass('Printable PO forces crisp white background in both light and dark modes');
+    } else {
+      fail('Printable PO background was not white in print mode', `light=${lightPrintBg}, dark=${darkPrintBg}`);
+    }
+    await setTheme(page, 'light');
+    await page.keyboard.press('Escape');
+
+    // (Item 6) Record manual invoice linked to PO-ENH-REV-1 with intentional price & qty variance -> inspect diff
+    await page.getByRole('button', { name: 'Record Supplier Invoice' }).click();
+    await page.waitForSelector('dialog[open]', { timeout: 5000 });
+    await page.locator('#ci-po').selectOption(enhPoOptionValue);
+    await waitForPageSettled(page);
+    await page.getByRole('button', { name: /Pre-fill Lines from PO-ENH-REV-1/i }).waitFor({ timeout: 5000 });
+    await page.getByRole('button', { name: /Pre-fill Lines from PO-ENH-REV-1/i }).click();
+    await page.fill('#ci-num', 'INV-VAR-E2E-1');
+    await page.fill('#ci-line-qty-0', '12');
+    await page.fill('#ci-line-price-0', '290');
+    await page.waitForTimeout(200);
+    const liveDiffText = await page.locator('dialog[open]').innerText();
+    await page.getByRole('button', { name: 'Record Invoice' }).click();
+    await page.waitForSelector('dialog[open]', { state: 'detached', timeout: 7000 });
+    await waitForPageSettled(page);
+    await page.getByRole('tab', { name: /Invoices/i }).click();
+    await waitForPageSettled(page);
+    await page.getByRole('button', { name: 'INV-VAR-E2E-1', exact: true }).click();
+    await page.waitForSelector('dialog[open]', { timeout: 5000 });
+    await waitForPageSettled(page);
+    const varDlgText = await page.locator('dialog[open]').innerText();
+    if (liveDiffText.includes('Qty & Price Diff') && varDlgText.includes('Qty & Price Diff') && varDlgText.includes('PO-ENH-REV-1')) {
+      pass('Invoice vs PO variance displays live during creation and in InvoiceDetailModal');
+    } else {
+      fail('Invoice vs PO variance missing', varDlgText.slice(0, 350));
+    }
+    await shot(page, '16_invoice_po_variance.png');
+    await page.keyboard.press('Escape');
+
+    // (Item 3) Manual Sale -> automatic Inventory Issue movement & balance deduction
+    await page.goto(`${WEB_ORIGIN}/inventory`, { waitUntil: 'networkidle' });
+    await waitForPageSettled(page);
+    await page.getByRole('tab', { name: /Sales History/i }).click();
+    await waitForPageSettled(page);
+    await page.getByRole('button', { name: 'Record Sale' }).click();
+    await page.waitForSelector('dialog[open]', { timeout: 5000 });
+    // Choose a product/warehouse pair that has positive stock (e.g. SEN-IND-500 in Mumbai)
+    const senOpt = await page.locator('#se-prod option', { hasText: 'SEN-IND-500' }).first().getAttribute('value');
+    const mumOpt = await page.locator('#se-wh option', { hasText: 'Mumbai' }).first().getAttribute('value');
+    if (senOpt) await page.locator('#se-prod').selectOption(senOpt);
+    if (mumOpt) await page.locator('#se-wh').selectOption(mumOpt);
+    await page.fill('#se-qty', '2');
+    const deductChecked = await page.locator('#se-deduct').isChecked();
+    await page.getByRole('button', { name: 'Save Entry' }).click();
+    await page.waitForSelector('dialog[open]', { state: 'detached', timeout: 7000 });
+    await waitForPageSettled(page);
+    await page.getByRole('tab', { name: /Movement Ledger/i }).click();
+    await waitForPageSettled(page);
+    const mvAfterSale = await page.locator('table tbody').innerText();
+    if (deductChecked && mvAfterSale.includes('Auto-deducted from sales entry')) {
+      pass('Manual sale automatically posted Issue movement and updated stock balance');
+    } else {
+      fail('Manual sale did not create auto-deduct movement', mvAfterSale.slice(0, 350));
+    }
+    await shot(page, '12_sales_auto_deduct_ledger.png');
+
+    // (Item 7) Document type routing: quotation -> Quotations tab, purchase_order -> PO tab
+    await page.goto(`${WEB_ORIGIN}/documents`, { waitUntil: 'networkidle' });
+    await waitForPageSettled(page);
+    await page.getByRole('button', { name: /Upload Document/i }).click();
+    await page.waitForSelector('dialog[open]', { timeout: 5000 });
+    await page.locator('#doc-type').selectOption('quotation');
+    await page.locator('#doc-sup').selectOption({ index: 1 });
+    await page.setInputFiles('#doc-file', {
+      name: 'e2e-vendor-quote.pdf',
+      mimeType: 'application/pdf',
+      buffer: makeMinimalPdfBuffer('QUOTE-E2E-1'),
+    });
+    await page.getByRole('button', { name: 'Upload Securely' }).click();
+    await page.waitForSelector('dialog[open]', { state: 'detached', timeout: 7000 });
+    await waitForPageSettled(page);
+    const qtDocRow = page.locator('table tbody tr', { hasText: 'e2e-vendor-quote.pdf' });
+    await qtDocRow.getByRole('button', { name: 'Review' }).click();
+    await page.waitForSelector('dialog[open]', { timeout: 5000 });
+    await page.fill('#ext-inv', 'QT-E2E-101');
+    await page.fill('#ext-lead', '5');
+    await page.locator('#ext-line-prod-0').selectOption({ index: 1 });
+    await page.fill('#ext-line-qty-0', '8');
+    await page.fill('#ext-line-price-0', '210');
+    await page.getByRole('button', { name: /Approve & Save Quotation/i }).click();
+    await page.waitForSelector('dialog[open]', { state: 'detached', timeout: 7000 });
+    await waitForPageSettled(page);
+
+    await page.goto(`${WEB_ORIGIN}/procurement?tab=quotations`, { waitUntil: 'networkidle' });
+    await waitForPageSettled(page);
+    const qtTabText = await page.locator('table tbody').innerText();
+    if (qtTabText.includes('QT-E2E-101')) {
+      pass('Uploaded quotation routed cleanly to Procurement → Quotations tab');
+    } else {
+      fail('Uploaded quotation did not appear in Quotations tab', qtTabText.slice(0, 300));
+    }
+    await shot(page, '17_quotation_tab_routed.png');
 
     // 8. Responsive checks (Tablet + Mobile Light & Dark)
     await page.setViewportSize({ width: 768, height: 1024 });
