@@ -5,10 +5,12 @@
  */
 export const JOB_EVENTS_CHANNEL_PREFIX = 'ss:events:jobs:org:';
 
+/** Builds the Redis Pub/Sub channel name scoped to a single organization. */
 export function buildJobEventsChannel(organizationId) {
   return `${JOB_EVENTS_CHANNEL_PREFIX}${String(organizationId)}`;
 }
 
+/** Extracts the `organizationId` suffix from a valid job-events channel name, or `null`. */
 export function extractOrgIdFromJobChannel(channel) {
   if (typeof channel !== 'string' || !channel.startsWith(JOB_EVENTS_CHANNEL_PREFIX)) {
     return null;
@@ -16,6 +18,7 @@ export function extractOrgIdFromJobChannel(channel) {
   return channel.slice(JOB_EVENTS_CHANNEL_PREFIX.length) || null;
 }
 
+/** Projects a `ProcessingJob` document (Mongoose or plain object) into a safe public SSE payload. */
 export function serializePublicJobEvent(job) {
   if (!job) return null;
   const plain = typeof job.toObject === 'function' ? job.toObject() : job;
@@ -37,6 +40,10 @@ export function serializePublicJobEvent(job) {
   };
 }
 
+/**
+ * Publishes a serialized job progress update to the tenant's Redis Pub/Sub channel.
+ * Fails open (returns `false` and logs a warning) so transient Redis issues never break workers.
+ */
 export async function publishJobEvent({ redis, organizationId, job, logger = null }) {
   if (!redis || !organizationId || !job) return false;
   try {

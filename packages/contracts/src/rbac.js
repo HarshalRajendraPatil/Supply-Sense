@@ -3,29 +3,35 @@
  * Roles: admin, procurement_manager, inventory_manager, viewer.
  */
 export const PERMISSIONS = Object.freeze({
+  // Organization, membership & audit governance
   ORG_READ: 'org:read',
   ORG_UPDATE: 'org:update',
   MEMBERS_READ: 'members:read',
   MEMBERS_MANAGE: 'members:manage',
   AUDIT_READ: 'audit:read',
 
+  // Warehouses
   WAREHOUSES_READ: 'warehouses:read',
   WAREHOUSES_WRITE: 'warehouses:write',
 
+  // Canonical catalog & SKU matching
   PRODUCTS_READ: 'products:read',
   PRODUCTS_WRITE: 'products:write',
   PRODUCTS_ARCHIVE: 'products:archive',
   PRODUCTS_MATCH: 'products:match',
 
+  // Suppliers
   SUPPLIERS_READ: 'suppliers:read',
   SUPPLIERS_WRITE: 'suppliers:write',
 
+  // Inventory ledger & sales history
   INVENTORY_READ: 'inventory:read',
   INVENTORY_WRITE: 'inventory:write',
   INVENTORY_IMPORT: 'inventory:import',
   SALES_READ: 'sales:read',
   SALES_IMPORT: 'sales:import',
 
+  // Procurement lifecycle & approvals
   PROCUREMENT_READ: 'procurement:read',
   PROCUREMENT_WRITE: 'procurement:write',
   INVOICES_APPROVE: 'invoices:approve',
@@ -33,10 +39,12 @@ export const PERMISSIONS = Object.freeze({
   RECOMMENDATIONS_GENERATE: 'recommendations:generate',
   RECOMMENDATIONS_APPROVE: 'recommendations:approve',
 
+  // Document ingestion & review
   DOCUMENTS_READ: 'documents:read',
   DOCUMENTS_WRITE: 'documents:write',
   DOCUMENTS_APPROVE: 'documents:approve',
 
+  // Intelligence, background jobs & notifications
   FORECASTS_READ: 'forecasts:read',
   FORECASTS_TRIGGER: 'forecasts:trigger',
   ANOMALIES_READ: 'anomalies:read',
@@ -52,6 +60,10 @@ export const PERMISSIONS = Object.freeze({
 
 const ALL_PERMISSIONS = Object.values(PERMISSIONS);
 
+/**
+ * Default permission grants per role.
+ * Used on the API by `requirePermission(...)` and on the web UI via `can(...)`.
+ */
 export const ROLE_PERMISSIONS = Object.freeze({
   admin: Object.freeze([...ALL_PERMISSIONS]),
   procurement_manager: Object.freeze([

@@ -1,3 +1,8 @@
+/**
+ * Public barrel for `@supplysense/queue`.
+ * Exports canonical BullMQ queue definitions, Redis connection helpers, job enqueueing,
+ * fail-open dashboard caching, and tenant-scoped Pub/Sub SSE event utilities.
+ */
 export {
   ALL_QUEUE_NAMES,
   DEFAULT_JOB_OPTIONS,

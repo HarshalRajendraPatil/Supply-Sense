@@ -1,5 +1,6 @@
 import nodemailer from 'nodemailer';
 
+/** Truncates SMTP error messages to keep logs and job error fields compact and readable. */
 function sanitizeSmtpError(err) {
   return String(err?.message || 'SMTP delivery failed').slice(0, 300);
 }
@@ -23,6 +24,7 @@ export function createSmtpProvider({
   }
 
   const resolvedPort = Number(port || 587);
+  // Default to implicit TLS only on port 465 when `secure` is not explicitly configured.
   const resolvedSecure = typeof secure === 'boolean' ? secure : resolvedPort === 465;
 
   const transporter =

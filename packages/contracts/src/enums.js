@@ -1,3 +1,10 @@
+/**
+ * Shared domain enums for SupplySense.
+ * Frozen arrays are consumed directly by Mongoose schemas, Zod validators, and React selectors.
+ */
+
+// --- Identity, Membership & General Entity Lifecycle ---
+/** Organization member roles ordered from highest to lowest privilege. */
 export const ROLES = Object.freeze([
   'admin',
   'procurement_manager',
@@ -5,12 +12,19 @@ export const ROLES = Object.freeze([
   'viewer',
 ]);
 
+/** Membership lifecycle inside a specific organization. */
 export const MEMBER_STATUSES = Object.freeze(['active', 'invited', 'suspended']);
+/** Global user account status across the platform. */
 export const USER_STATUSES = Object.freeze(['active', 'suspended']);
+/** Standard soft-delete status for master records (products, warehouses). */
 export const ENTITY_STATUSES = Object.freeze(['active', 'archived']);
+/** Supplier lifecycle; `inactive` pauses ordering without full archiving. */
 export const SUPPLIER_STATUSES = Object.freeze(['active', 'inactive', 'archived']);
+/** Supported ISO 4217 currency codes. */
 export const CURRENCIES = Object.freeze(['INR', 'AED', 'USD', 'EUR', 'GBP', 'SAR', 'SGD', 'JPY']);
 
+// --- Catalog, Inventory & Sales ---
+/** Canonical units of measure for products and supplier offers. */
 export const PRODUCT_UNITS = Object.freeze([
   'unit',
   'pcs',
@@ -26,6 +40,7 @@ export const PRODUCT_UNITS = Object.freeze([
   'set',
 ]);
 
+/** Append-only inventory ledger movement types. */
 export const MOVEMENT_TYPES = Object.freeze([
   'receipt',
   'issue',
@@ -37,8 +52,11 @@ export const MOVEMENT_TYPES = Object.freeze([
   'transfer_out',
 ]);
 
+/** Stock availability indicator recorded on sales history rows (helps distinguish zero sales from stockouts). */
 export const AVAILABILITY_STATUSES = Object.freeze(['available', 'stockout', 'unknown']);
 
+// --- Procurement Lifecycle ---
+/** Allowed purchase order workflow states. */
 export const PO_STATUSES = Object.freeze([
   'draft',
   'sent',
@@ -48,6 +66,7 @@ export const PO_STATUSES = Object.freeze([
   'cancelled',
 ]);
 
+/** Supplier quotation lifecycle states. */
 export const QUOTATION_STATUSES = Object.freeze([
   'active',
   'converted',
@@ -55,6 +74,7 @@ export const QUOTATION_STATUSES = Object.freeze([
   'archived',
 ]);
 
+/** Supplier invoice review and duplicate-detection states. */
 export const INVOICE_APPROVAL_STATUSES = Object.freeze([
   'pending_review',
   'approved',
@@ -62,6 +82,7 @@ export const INVOICE_APPROVAL_STATUSES = Object.freeze([
   'duplicate_flagged',
 ]);
 
+/** Recorded delivery timeliness/outcome states (one canonical delivery record per PO). */
 export const DELIVERY_STATUSES = Object.freeze([
   'on_time',
   'late',
@@ -69,6 +90,8 @@ export const DELIVERY_STATUSES = Object.freeze([
   'cancelled',
 ]);
 
+// --- Documents & Product Matching ---
+/** Supported uploaded business document categories. */
 export const DOCUMENT_TYPES = Object.freeze([
   'invoice',
   'purchase_order',
@@ -76,6 +99,7 @@ export const DOCUMENT_TYPES = Object.freeze([
   'delivery_receipt',
 ]);
 
+/** Processing lifecycle from initial upload through review and approval/rejection. */
 export const DOCUMENT_PROCESSING_STATUSES = Object.freeze([
   'uploaded',
   'queued',
@@ -86,6 +110,7 @@ export const DOCUMENT_PROCESSING_STATUSES = Object.freeze([
   'rejected',
 ]);
 
+/** Confidence bucket assigned when matching raw descriptions to canonical SKUs. */
 export const MATCH_CLASSIFICATIONS = Object.freeze([
   'high_confidence',
   'possible_match',
@@ -93,6 +118,7 @@ export const MATCH_CLASSIFICATIONS = Object.freeze([
   'no_match',
 ]);
 
+/** Human review decision recorded on a product match candidate. */
 export const MATCH_DECISIONS = Object.freeze([
   'pending',
   'confirmed',
@@ -100,6 +126,8 @@ export const MATCH_DECISIONS = Object.freeze([
   'corrected',
 ]);
 
+// --- Recommendations, Risk & Intelligence ---
+/** Full lifecycle states of a procurement recommendation (includes initial `draft`). */
 export const RECOMMENDATION_STATUSES = Object.freeze([
   'draft',
   'approved',
@@ -108,6 +136,7 @@ export const RECOMMENDATION_STATUSES = Object.freeze([
   'modified',
 ]);
 
+/** Terminal/review decisions a human reviewer can submit on a recommendation. */
 export const RECOMMENDATION_DECISIONS = Object.freeze([
   'approved',
   'rejected',
@@ -115,6 +144,7 @@ export const RECOMMENDATION_DECISIONS = Object.freeze([
   'modified',
 ]);
 
+/** Supplier delivery-risk tiers; `insufficient_data` is used when delivery history is below threshold. */
 export const RISK_CATEGORIES = Object.freeze([
   'low',
   'medium',
@@ -122,6 +152,7 @@ export const RISK_CATEGORIES = Object.freeze([
   'insufficient_data',
 ]);
 
+/** Human triage states for flagged price anomalies. */
 export const ANOMALY_REVIEW_STATUSES = Object.freeze([
   'pending_review',
   'legitimate',
@@ -129,6 +160,8 @@ export const ANOMALY_REVIEW_STATUSES = Object.freeze([
   'dismissed',
 ]);
 
+// --- Background Jobs & Notifications ---
+/** Public statuses exposed for durable `ProcessingJob` records. */
 export const JOB_STATUSES = Object.freeze([
   'queued',
   'running',
@@ -139,6 +172,7 @@ export const JOB_STATUSES = Object.freeze([
   'partially_completed',
 ]);
 
+/** In-app notification categories used for filtering, routing, and email preferences. */
 export const NOTIFICATION_TYPES = Object.freeze([
   'low_stock',
   'critical_stock',

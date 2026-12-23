@@ -1,17 +1,34 @@
 import { calculateLineTotalMinor } from './money.js';
 
+// Tolerance for floating-point comparisons on quantities, discounts, and tax percentages.
 const EPS = 1e-6;
 
+/**
+ * Rounds a numeric value to 4 decimal places to prevent floating-point noise in quantities/rates.
+ * @param {number|string} val
+ * @returns {number}
+ */
 function roundNum(val) {
   return Number(Number(val || 0).toFixed(4));
 }
 
+/**
+ * Extracts a string ID from a raw ObjectId/string or a populated Mongoose/plain object.
+ * @param {unknown} ref
+ * @returns {string|null}
+ */
 function getId(ref) {
   if (!ref) return null;
   if (typeof ref === 'object') return String(ref._id || ref.id || '');
   return String(ref);
 }
 
+/**
+ * Builds a stable matching key for a line item so PO and invoice lines can be paired.
+ * Uses canonical `productId` when available; otherwise falls back to normalized description text.
+ * @param {object} item
+ * @returns {string}
+ */
 function getLineMatchKey(item) {
   const pid = getId(item.productId);
   if (pid) return `prod:${pid}`;
@@ -19,10 +36,17 @@ function getLineMatchKey(item) {
   return `desc:${desc}`;
 }
 
+/**
+ * Groups and merges line items that share the same matching key (e.g. duplicate SKUs on one document).
+ * Computes a quantity-weighted average unit price and sums line totals in integer minor units.
+ * @param {Array<object>} [items=[]]
+ * @returns {Map<string, object>}
+ */
 function aggregateLines(items = []) {
   const map = new Map();
   for (const item of items) {
     const key = getLineMatchKey(item);
+    // Support both populated product objects and raw productId references.
     const prodObj = item.productId && typeof item.productId === 'object' ? item.productId : null;
     const qty = roundNum(item.quantity || 0);
     const unitPriceMinor = Number(item.unitPriceMinor || 0);
@@ -34,6 +58,7 @@ function aggregateLines(items = []) {
       discountPercent,
       taxPercent,
     });
+    // Prefer a pre-persisted line total when provided; otherwise derive it from qty/price/discount/tax.
     const lineTotalMinor =
       item.lineTotalMinor !== undefined && item.lineTotalMinor !== null
         ? Number(item.lineTotalMinor)
@@ -41,6 +66,7 @@ function aggregateLines(items = []) {
 
     const existing = map.get(key);
     if (existing) {
+      // Merge duplicate lines using a quantity-weighted average unit price.
       const nextQty = roundNum(existing.quantity + qty);
       const weightedPrice =
         nextQty > 0
@@ -53,6 +79,7 @@ function aggregateLines(items = []) {
       if (item.description && !existing.description.includes(item.description)) {
         existing.description = `${existing.description}; ${item.description}`;
       }
+      // Flag when merged lines carried differing discount or tax percentages.
       if (Math.abs(existing.discountPercent - discountPercent) > EPS) {
         existing.hasMixedDiscount = true;
       }
@@ -81,7 +108,11 @@ function aggregateLines(items = []) {
 
 /**
  * Compares a supplier invoice (persisted or draft preview) against its linked Purchase Order.
- * Matches lines by canonical productId first, then normalized description for unlinked lines.
+ * Matches lines by canonical `productId` first, then normalized description for unlinked lines.
+ * All monetary diffs are computed in integer minor units and nulled out on currency mismatch.
+ * @param {object|null|undefined} invoice
+ * @param {object|null|undefined} po
+ * @returns {object|null}
  */
 export function computeInvoicePoComparison(invoice, po) {
   if (!invoice || !po) return null;
@@ -102,6 +133,7 @@ export function computeInvoicePoComparison(invoice, po) {
   const invTaxMinor = Number(invoice.taxMinor || 0);
   const invTotalMinor = Number(invoice.totalAmountMinor || 0);
 
+  // Skip cross-currency subtraction because minor units are not directly comparable across currencies.
   const subtotalDiffMinor = currencyMismatch ? null : invSubtotalMinor - poSubtotalMinor;
   const taxDiffMinor = currencyMismatch ? null : invTaxMinor - poTaxMinor;
   const totalDiffMinor = currencyMismatch ? null : invTotalMinor - poTotalMinor;
@@ -124,6 +156,7 @@ export function computeInvoicePoComparison(invoice, po) {
     const poLine = poLines.get(key) || null;
     const invLine = invLines.get(key) || null;
 
+    // Present on the PO, absent on the invoice.
     if (poLine && !invLine) {
       counts.missingFromInvoice += 1;
       lines.push({
@@ -150,6 +183,7 @@ export function computeInvoicePoComparison(invoice, po) {
       continue;
     }
 
+    // Billed on the invoice, not found on the PO.
     if (!poLine && invLine) {
       counts.extraOnInvoice += 1;
       lines.push({
@@ -176,6 +210,7 @@ export function computeInvoicePoComparison(invoice, po) {
       continue;
     }
 
+    // Present on both documents — check quantity and price/discount/tax differences.
     const quantityDiff = roundNum(invLine.quantity - poLine.quantity);
     const hasQtyDiff = Math.abs(quantityDiff) > EPS;
     const unitPriceDiffMinor = currencyMismatch ? null : invLine.unitPriceMinor - poLine.unitPriceMinor;
@@ -229,6 +264,7 @@ export function computeInvoicePoComparison(invoice, po) {
     counts.extraOnInvoice +
     counts.missingFromInvoice;
 
+  // Build human-readable summary lines for display in invoice review modals.
   const summary = [];
   if (currencyMismatch) summary.push(`Currency mismatch: PO is ${poCurrency}, invoice is ${invoiceCurrency}.`);
   if (supplierMismatch) summary.push('Supplier on invoice differs from PO supplier.');
@@ -238,6 +274,7 @@ export function computeInvoicePoComparison(invoice, po) {
   if (counts.extraOnInvoice > 0) summary.push(`${counts.extraOnInvoice} invoiced item(s) are not listed on the PO.`);
   if (counts.missingFromInvoice > 0) summary.push(`${counts.missingFromInvoice} PO item(s) are missing from this invoice.`);
 
+  // Roll up document-level status; currency mismatch takes priority over line variances.
   let overallStatus = 'matched';
   if (currencyMismatch) overallStatus = 'currency_mismatch';
   else if (varianceCount > 0 || supplierMismatch || (totalDiffMinor !== null && totalDiffMinor !== 0)) {

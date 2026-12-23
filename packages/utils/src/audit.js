@@ -1,3 +1,7 @@
+/**
+ * Metadata and sensitive fields excluded from audit diffs so UI change logs
+ * stay focused on meaningful business edits and never expose credential hashes.
+ */
 const IGNORED_DIFF_KEYS = new Set([
   '_id',
   '__v',
@@ -8,14 +12,22 @@ const IGNORED_DIFF_KEYS = new Set([
   'replacedByHash',
 ]);
 
+/**
+ * Recursively converts raw snapshots (Dates, ObjectIds, Mongoose documents, arrays, objects)
+ * into deterministic plain JSON-like values with sorted keys and ignored fields stripped.
+ * @param {unknown} val
+ * @returns {unknown}
+ */
 function normalizeValue(val) {
   if (val === undefined) return undefined;
   if (val === null) return null;
   if (val instanceof Date) return val.toISOString();
   if (typeof val === 'object') {
+    // Handle BSON ObjectIds and Mongoose subdocuments/documents before generic object traversal.
     if (typeof val.toHexString === 'function') return val.toHexString();
     if (typeof val.toObject === 'function') return normalizeValue(val.toObject());
     if (Array.isArray(val)) return val.map(normalizeValue);
+    // Sort keys so downstream JSON comparisons are independent of property insertion order.
     const out = {};
     for (const key of Object.keys(val).sort()) {
       if (IGNORED_DIFF_KEYS.has(key)) continue;
@@ -27,10 +39,22 @@ function normalizeValue(val) {
   return val;
 }
 
+/**
+ * Checks whether a value is a non-null, non-array object (dictionary).
+ * @param {unknown} val
+ * @returns {boolean}
+ */
 function isPlainObject(val) {
   return Boolean(val) && typeof val === 'object' && !Array.isArray(val);
 }
 
+/**
+ * Compares two normalized values for deep structural equality.
+ * Safe because `normalizeValue` sorts object keys beforehand.
+ * @param {unknown} a
+ * @param {unknown} b
+ * @returns {boolean}
+ */
 function areEqual(a, b) {
   if (a === b) return true;
   if (a === null || b === null || typeof a !== typeof b) return false;
@@ -40,6 +64,15 @@ function areEqual(a, b) {
   return false;
 }
 
+/**
+ * Flattens a nested plain object into dot-notation paths (e.g. `address.city`).
+ * Caps recursion at depth 4 to keep diff entries readable and avoid runaway nesting.
+ * @param {unknown} obj
+ * @param {string} [prefix='']
+ * @param {number} [depth=0]
+ * @param {Record<string, unknown>} [out={}]
+ * @returns {Record<string, unknown>}
+ */
 function flattenObject(obj, prefix = '', depth = 0, out = {}) {
   if (!isPlainObject(obj) || depth > 4) {
     if (prefix) out[prefix] = obj;
@@ -100,6 +133,7 @@ export function computeAuditChanges(beforeRaw, afterRaw) {
     }));
   }
 
+  // Compare the sorted union of flattened keys from both snapshots.
   const allKeys = [...new Set([...Object.keys(beforeFlat), ...Object.keys(afterFlat)])].sort();
   const changes = [];
   for (const field of allKeys) {
@@ -121,6 +155,7 @@ export function computeAuditChanges(beforeRaw, afterRaw) {
 
 /**
  * Formats a single audit change value into a compact readable string.
+ * Summarizes line-item arrays as `label: qty` pairs when those fields are present.
  * @param {unknown} value
  * @returns {string}
  */
@@ -134,6 +169,7 @@ export function formatAuditValue(value) {
     return value
       .map((item) => {
         if (isPlainObject(item)) {
+          // Format PO/delivery/invoice line objects concisely as "SKU: qty".
           const label = item.sku || item.description || item.productId || '';
           const qty = item.quantityDelivered ?? item.quantity;
           if (label && qty !== undefined) return `${label}: ${qty}`;

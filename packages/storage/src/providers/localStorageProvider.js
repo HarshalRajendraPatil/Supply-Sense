@@ -21,15 +21,23 @@ export class LocalStorageAdapter {
     await fs.mkdir(this.baseDir, { recursive: true });
   }
 
+  /**
+   * Resolves a validated storage key to an absolute path strictly inside `this.baseDir`.
+   */
   resolveSafePath(storageKey) {
     const safeKey = assertSafeStorageKey(storageKey);
     const resolved = path.resolve(this.baseDir, safeKey);
+    // Double-check against path prefix collisions (e.g. `/storage` vs `/storage-evil`).
     if (!resolved.startsWith(this.baseDir + path.sep)) {
       throw new StorageError('Storage path outside permitted root', 'INVALID_STORAGE_KEY', 400);
     }
     return resolved;
   }
 
+  /**
+   * Issues an expiring HMAC-SHA256 token authorizing a single binary PUT upload
+   * bound to the exact document, organization, storage key, and MIME type.
+   */
   createSignedUploadToken({ documentId, organizationId, storageKey, mimeType, ttlSeconds = 600 }) {
     const expiresAt = Date.now() + ttlSeconds * 1000;
     const payload = `${documentId}:${organizationId}:${storageKey}:${mimeType}:${expiresAt}`;
@@ -40,6 +48,9 @@ export class LocalStorageAdapter {
     return { token: `${expiresAt}.${signature}`, expiresAt: new Date(expiresAt).toISOString() };
   }
 
+  /**
+   * Verifies token expiry and signature using constant-time comparison to avoid timing leaks.
+   */
   verifySignedUploadToken({ token, documentId, organizationId, storageKey, mimeType }) {
     if (!token || typeof token !== 'string' || !token.includes('.')) return false;
     const [expiresStr, sig] = token.split('.');
@@ -56,6 +67,9 @@ export class LocalStorageAdapter {
     return crypto.timingSafeEqual(sigBuf, expBuf);
   }
 
+  /**
+   * Returns a signed API upload descriptor (`mode: 'signed_api'`) mirroring the S3 adapter shape.
+   */
   async createUploadTarget({ documentId, organizationId, storageKey, mimeType, ttlSeconds = 600 }) {
     const safeKey = assertSafeStorageKey(storageKey);
     const signed = this.createSignedUploadToken({
@@ -79,6 +93,7 @@ export class LocalStorageAdapter {
     return null;
   }
 
+  /** Writes a buffer directly to local disk and returns its byte size and SHA-256 digest. */
   async putObject(storageKey, buffer) {
     await this.ensureBaseDir();
     const safeKey = assertSafeStorageKey(storageKey);
@@ -93,6 +108,7 @@ export class LocalStorageAdapter {
     };
   }
 
+  /** Streams a stored file once to report existence, size, SHA-256, and leading magic bytes. */
   async inspectUploadedObject(storageKey, { maxPeekBytes = 4096 } = {}) {
     const targetPath = this.resolveSafePath(storageKey);
     try {
@@ -108,6 +124,7 @@ export class LocalStorageAdapter {
     return { exists: true, size, sha256, headerBytes, contentType: null };
   }
 
+  /** Checks existence and size (optionally skipping SHA-256 hashing for fast metadata reads). */
   async statObject(storageKey, { includeHash = true } = {}) {
     const targetPath = this.resolveSafePath(storageKey);
     try {
@@ -126,6 +143,7 @@ export class LocalStorageAdapter {
     }
   }
 
+  /** Opens a synchronous read stream for a stored object, throwing 404 `StorageError` if missing. */
   createReadStream(storageKey) {
     const targetPath = this.resolveSafePath(storageKey);
     if (!fsSync.existsSync(targetPath)) {
@@ -134,15 +152,18 @@ export class LocalStorageAdapter {
     return fsSync.createReadStream(targetPath);
   }
 
+  /** Async stream accessor matching the shared `S3StorageAdapter` interface. */
   async getReadStream(storageKey) {
     return this.createReadStream(storageKey);
   }
 
+  /** Deletes a stored file idempotently (`force: true` ignores missing files). */
   async deleteObject(storageKey) {
     const targetPath = this.resolveSafePath(storageKey);
     await fs.rm(targetPath, { force: true });
   }
 
+  /** Ensures the local storage root directory exists and is writable. */
   async verifyConnection() {
     await this.ensureBaseDir();
     return { ok: true, driver: this.driverName };

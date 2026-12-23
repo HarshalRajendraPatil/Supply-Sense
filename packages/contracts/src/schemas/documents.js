@@ -1,7 +1,12 @@
+/**
+ * Validation schemas for the 2-step document upload pipeline, extraction editing,
+ * and approval/rejection workflows.
+ */
 import { z } from 'zod';
 import { CURRENCIES, DOCUMENT_TYPES, PRODUCT_UNITS } from '../enums.js';
 import { objectIdSchema } from '../pagination.js';
 
+/** Allow-listed MIME types accepted for document uploads (also verified via magic bytes server-side). */
 export const ALLOWED_DOCUMENT_MIME_TYPES = Object.freeze([
   'application/pdf',
   'image/png',
@@ -10,6 +15,7 @@ export const ALLOWED_DOCUMENT_MIME_TYPES = Object.freeze([
   'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
 ]);
 
+/** Step 1 payload: registers a document record and requests a signed local or S3 upload URL. */
 export const initiateUploadSchema = z.object({
   documentType: z.enum(DOCUMENT_TYPES),
   originalFileName: z.string().trim().min(1).max(240),
@@ -18,10 +24,12 @@ export const initiateUploadSchema = z.object({
   supplierId: objectIdSchema.nullable().optional(),
 });
 
+/** Step 2 payload: marks upload complete with an optional client-computed SHA-256 checksum. */
 export const completeUploadSchema = z.object({
   sha256: z.string().trim().regex(/^[0-9a-fA-F]{64}$/).optional(),
 });
 
+/** Metadata wrapper for an individual extracted field with confidence and source page info. */
 export const extractedFieldSchema = z.object({
   value: z.union([z.string(), z.number(), z.null()]).optional(),
   confidence: z.number().min(0).max(1).nullable().optional(),
@@ -29,6 +37,7 @@ export const extractedFieldSchema = z.object({
   validationStatus: z.enum(['valid', 'needs_review', 'invalid', 'manual']).default('manual'),
 });
 
+/** Payload for saving manual or OCR-assisted edits to extracted document fields. */
 export const updateExtractionSchema = z.object({
   supplierId: objectIdSchema.nullable().optional(),
   warehouseId: objectIdSchema.nullable().optional(),
@@ -61,6 +70,10 @@ export const updateExtractionSchema = z.object({
   markAwaitingReview: z.boolean().optional(),
 });
 
+/**
+ * Payload for approving a reviewed document into its target domain record
+ * (invoice, purchase order, quotation, or delivery receipt depending on `documentType`).
+ */
 export const approveDocumentSchema = z.object({
   supplierId: objectIdSchema.optional(),
   warehouseId: objectIdSchema.nullable().optional(),
@@ -79,6 +92,7 @@ export const approveDocumentSchema = z.object({
   extraction: updateExtractionSchema.optional(),
 });
 
+/** Payload for rejecting a document during review. */
 export const rejectDocumentSchema = z.object({
   reason: z.string().trim().max(500).default(''),
 });

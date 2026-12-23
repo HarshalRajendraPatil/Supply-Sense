@@ -11,6 +11,11 @@ export function escapeHtml(value) {
     .replaceAll("'", '&#39;');
 }
 
+/**
+ * Allows only `http:`/`https:` CTA links so `javascript:` or malformed URLs are never rendered.
+ * @param {string} url
+ * @returns {string}
+ */
 function sanitizeUrl(url) {
   const raw = String(url || '').trim();
   if (!raw) return '';
@@ -21,6 +26,10 @@ function sanitizeUrl(url) {
   return '';
 }
 
+/**
+ * Wraps email body HTML inside a shared, inline-styled SupplySense layout table
+ * (table layout ensures consistent rendering across email clients).
+ */
 function wrapEmailLayout({ title, preheader = '', bodyHtml, ctaLabel, ctaUrl, footerNote }) {
   const safeUrl = sanitizeUrl(ctaUrl);
   const ctaBlock =
@@ -75,6 +84,7 @@ function wrapEmailLayout({ title, preheader = '', bodyHtml, ctaLabel, ctaUrl, fo
 </html>`;
 }
 
+/** Builds the password-reset email with plain-text fallback and expiring link CTA. */
 export function buildPasswordResetEmail({ name = 'there', resetUrl, expiresMinutes = 60 }) {
   const safeName = escapeHtml(name);
   const subject = 'Reset your SupplySense password';
@@ -104,6 +114,10 @@ export function buildPasswordResetEmail({ name = 'there', resetUrl, expiresMinut
   return { subject, text, html };
 }
 
+/**
+ * Builds the organization invitation email supporting three onboarding modes:
+ * one-time password setup link (`setupUrl`), temporary password, or existing-account sign-in.
+ */
 export function buildOrgInviteEmail({
   recipientName = 'there',
   organizationName = 'your organization',
@@ -157,6 +171,7 @@ export function buildOrgInviteEmail({
   return { subject, text, html };
 }
 
+/** Builds an operational alert email color-coded by severity (`critical`, `warning`, or default teal). */
 export function buildAlertEmail({
   title,
   message,
@@ -203,6 +218,9 @@ const TEMPLATE_BUILDERS = Object.freeze({
   alert: buildAlertEmail,
 });
 
+/**
+ * Renders a named email template (`password_reset`, `org_invite`, or `alert`) into `{ subject, text, html }`.
+ */
 export function renderEmailTemplate(templateName, data = {}) {
   const builder = TEMPLATE_BUILDERS[templateName];
   if (!builder) {

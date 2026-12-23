@@ -1,5 +1,10 @@
 import crypto from 'node:crypto';
 
+/**
+ * Masks query-string reset tokens and temporary passwords before printing email previews to logs.
+ * @param {string} [text='']
+ * @returns {string}
+ */
 function redactSecrets(text = '') {
   return String(text)
     .replace(/([?&]token=)[^&\s]+/gi, '$1[redacted]')
@@ -8,6 +13,7 @@ function redactSecrets(text = '') {
 
 /**
  * Safe development email provider that logs outbound emails without connecting to SMTP.
+ * Mirrors the `send`/`verify`/`close` interface of `createSmtpProvider`.
  */
 export function createConsoleProvider({ logger = null, fromAddress = 'SupplySense <noreply@supplysense.local>' } = {}) {
   return {

@@ -17,6 +17,10 @@ import {
   sha256Hex,
 } from '../utils.js';
 
+/**
+ * Converts AWS SDK v3 response bodies (Node stream, Web ReadableStream, or AsyncIterable)
+ * into a standard Node.js Readable stream.
+ */
 function toNodeReadable(body) {
   if (!body) {
     throw new StorageError('Empty response body from object storage', 'STORAGE_ERROR', 502);
@@ -40,6 +44,10 @@ function toNodeReadable(body) {
  * compatible with non-AWS S3 providers (R2, MinIO, B2).
  */
 export class S3StorageAdapter {
+  /**
+   * @param {object} [options={}] - Raw S3 config (normalized unless an injected `client` is used).
+   * @param {object} [deps] - Optional test seams for injecting a mock `S3Client` or URL signer.
+   */
   constructor(options = {}, { client = null, signUrlFn = getSignedUrl } = {}) {
     this.driverName = 's3';
     this.config = client && options.bucket ? options : normalizeS3Config(options);
@@ -63,6 +71,7 @@ export class S3StorageAdapter {
     return this.config.bucket;
   }
 
+  /** Generates a presigned S3 PUT URL for direct browser uploads. */
   async createUploadTarget({ storageKey, mimeType, ttlSeconds }) {
     const safeKey = assertSafeStorageKey(storageKey);
     const expiresIn = Math.max(
@@ -84,6 +93,7 @@ export class S3StorageAdapter {
     };
   }
 
+  /** Generates a presigned S3 GET URL with a safe attachment `Content-Disposition`. */
   async createPresignedDownloadUrl({ storageKey, fileName, mimeType, ttlSeconds = 300 }) {
     const safeKey = assertSafeStorageKey(storageKey);
     const expiresIn = Math.max(60, Math.min(3600, Number(ttlSeconds || 300)));
@@ -104,6 +114,7 @@ export class S3StorageAdapter {
     };
   }
 
+  /** Uploads a buffer directly to the configured S3 bucket and returns size + SHA-256. */
   async putObject(storageKey, buffer, { contentType = 'application/octet-stream' } = {}) {
     const safeKey = assertSafeStorageKey(storageKey);
     const data = Buffer.isBuffer(buffer) ? buffer : Buffer.from(buffer);
@@ -123,6 +134,11 @@ export class S3StorageAdapter {
     };
   }
 
+  /**
+   * Inspects an uploaded S3 object in a single pass.
+   * When `maxBytes` is supplied, runs `HeadObject` first so oversized objects are rejected
+   * without downloading the full body.
+   */
   async inspectUploadedObject(storageKey, { maxPeekBytes = 4096, maxBytes = null } = {}) {
     const safeKey = assertSafeStorageKey(storageKey);
     try {
@@ -169,6 +185,7 @@ export class S3StorageAdapter {
     }
   }
 
+  /** Returns object metadata (`exists`, `size`, `contentType`, and optional `sha256`). */
   async statObject(storageKey, { includeHash = true } = {}) {
     const safeKey = assertSafeStorageKey(storageKey);
     if (includeHash) {
@@ -201,6 +218,7 @@ export class S3StorageAdapter {
     }
   }
 
+  /** Opens a Node.js read stream for an S3 object, mapping missing keys to 404 `StorageError`. */
   async getReadStream(storageKey) {
     const safeKey = assertSafeStorageKey(storageKey);
     try {
@@ -219,6 +237,7 @@ export class S3StorageAdapter {
     }
   }
 
+  /** Deletes an S3 object idempotently (ignores missing-key errors). */
   async deleteObject(storageKey) {
     const safeKey = assertSafeStorageKey(storageKey);
     try {
@@ -234,6 +253,7 @@ export class S3StorageAdapter {
     }
   }
 
+  /** Verifies bucket access via `HeadBucket`. */
   async verifyConnection() {
     await this.client.send(new HeadBucketCommand({ Bucket: this.bucket }));
     return {
@@ -244,6 +264,7 @@ export class S3StorageAdapter {
     };
   }
 
+  /** Destroys underlying AWS SDK HTTP connections during graceful shutdown. */
   async close() {
     this.client?.destroy?.();
   }

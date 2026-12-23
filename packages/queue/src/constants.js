@@ -17,8 +17,10 @@ export const QUEUES = Object.freeze({
   MODEL_MONITORING: 'model-monitoring',
 });
 
+/** Flat list of all 11 canonical queue names for iteration and validation. */
 export const ALL_QUEUE_NAMES = Object.freeze(Object.values(QUEUES));
 
+/** Claim/delivery lifecycle states for MongoDB `outboxEvents` records. */
 export const OUTBOX_STATUSES = Object.freeze([
   'pending',
   'processing',
@@ -26,6 +28,7 @@ export const OUTBOX_STATUSES = Object.freeze([
   'dead_letter',
 ]);
 
+/** Canonical event names written to the transactional outbox by API routes/services. */
 export const OUTBOX_EVENT_TYPES = Object.freeze({
   DOCUMENT_UPLOAD_COMPLETED: 'document.upload.completed',
   PRODUCT_MATCH_REQUESTED: 'product.match.requested',
@@ -92,6 +95,7 @@ export const OUTBOX_EVENT_TO_QUEUE = Object.freeze({
   },
 });
 
+/** Default retry, exponential backoff, and completed/failed retention settings for BullMQ jobs. */
 export const DEFAULT_JOB_OPTIONS = Object.freeze({
   attempts: 3,
   backoff: {
@@ -102,6 +106,7 @@ export const DEFAULT_JOB_OPTIONS = Object.freeze({
   removeOnFail: { count: 1000, age: 14 * 24 * 3600 },
 });
 
+/** Default per-queue worker concurrency limits (heavy ML/AI queues default to 1). */
 export const DEFAULT_QUEUE_CONCURRENCY = Object.freeze({
   [QUEUES.DOCUMENT_PROCESSING]: 2,
   [QUEUES.PRODUCT_MATCHING]: 2,

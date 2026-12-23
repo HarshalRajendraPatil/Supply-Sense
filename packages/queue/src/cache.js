@@ -3,15 +3,22 @@
  * Designed to fail open: if Redis is temporarily unavailable, callers
  * transparently fall back to MongoDB instead of returning 5xx errors.
  */
+/** Default Redis TTL values (in seconds) for cached read endpoints. */
 export const CACHE_TTL_SECONDS = Object.freeze({
   DASHBOARD_SUMMARY: 45,
 });
 
+/** Builds the tenant-scoped Redis cache key for an organization's dashboard summary. */
 export function buildDashboardCacheKey(organizationId) {
   return `ss:cache:org:${String(organizationId)}:dashboard:summary`;
 }
 
+/**
+ * Wraps an IORedis client with fail-open JSON helpers (`getJson`, `setJson`, `del`, `getOrComputeJson`).
+ * When `redis` is absent or errors, operations log a warning and fall back cleanly instead of throwing.
+ */
 export function createCacheClient({ redis, logger = null }) {
+  /** Reads and parses a cached JSON value; returns `null` on miss or error. */
   async function getJson(key) {
     if (!redis) return null;
     try {
@@ -24,6 +31,7 @@ export function createCacheClient({ redis, logger = null }) {
     }
   }
 
+  /** Stores a JSON-serialized value with an `EX` TTL in seconds. */
   async function setJson(key, value, ttlSeconds) {
     if (!redis || !ttlSeconds || ttlSeconds <= 0) return false;
     try {
@@ -35,6 +43,7 @@ export function createCacheClient({ redis, logger = null }) {
     }
   }
 
+  /** Deletes one or more cache keys (ignoring falsy entries). */
   async function del(...keys) {
     const valid = keys.filter(Boolean);
     if (!redis || valid.length === 0) return 0;
@@ -46,6 +55,10 @@ export function createCacheClient({ redis, logger = null }) {
     }
   }
 
+  /**
+   * Cache-aside helper returning `{ value, cacheStatus }` where `cacheStatus` is
+   * `'HIT'`, `'MISS'`, or `'BYPASS'` (when Redis or TTL is disabled).
+   */
   async function getOrComputeJson(key, ttlSeconds, computeFn) {
     if (!redis || !ttlSeconds || ttlSeconds <= 0) {
       return { value: await computeFn(), cacheStatus: 'BYPASS' };

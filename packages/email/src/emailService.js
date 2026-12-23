@@ -19,6 +19,13 @@ export function resolveEmailDriver(config = {}) {
 
 /**
  * Builds the unified email delivery service used by BullMQ workers and health checks.
+ * Wraps the selected provider (`console` or `smtp`) with recipient validation and template rendering.
+ * @param {object} [options]
+ * @param {'console'|'smtp'} [options.driver='console']
+ * @param {string} [options.fromAddress]
+ * @param {object} [options.smtpConfig]
+ * @param {object|null} [options.logger]
+ * @param {object|null} [options.customTransporter] - Optional Nodemailer transporter seam for tests.
  */
 export function createEmailService({
   driver = 'console',

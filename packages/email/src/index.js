@@ -1,3 +1,7 @@
+/**
+ * Public barrel for `@supplysense/email`.
+ * Exports the unified email service factory, template builders, and console/SMTP providers.
+ */
 export { createEmailService, resolveEmailDriver } from './emailService.js';
 export {
   buildAlertEmail,

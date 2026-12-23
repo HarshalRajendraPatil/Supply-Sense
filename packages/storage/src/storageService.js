@@ -5,6 +5,11 @@ import { resolveStorageDriver } from './utils.js';
 
 /**
  * Factory creating a configured SupplySense object storage adapter (`local` or `s3`).
+ * @param {object} [options]
+ * @param {string} [options.driver] - `'local'` or `'s3'` (defaults to `'local'`).
+ * @param {object} [options.local] - Options passed to `LocalStorageAdapter`.
+ * @param {object} [options.s3] - Options passed to `S3StorageAdapter`.
+ * @returns {LocalStorageAdapter|S3StorageAdapter}
  */
 export function createStorageAdapter({
   driver,

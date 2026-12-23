@@ -1,3 +1,8 @@
+/**
+ * Public barrel for `@supplysense/contracts`.
+ * Centralizes shared domain enums, RBAC permissions, pagination helpers, and Zod schemas
+ * so the API, worker, and web frontend stay aligned on a single source of truth.
+ */
 export * from './enums.js';
 export * from './rbac.js';
 export * from './pagination.js';

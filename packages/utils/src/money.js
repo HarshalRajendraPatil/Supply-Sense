@@ -46,6 +46,10 @@ export function toMinorUnits(amountMajor, currency = 'INR') {
  * @returns {number}
  */
 export function fromMinorUnits(amountMinor, currency = 'INR') {
+  const num = Number(amountMinor);
+  if (!Number.isFinite(num)) {
+    throw new TypeError(`Invalid monetary amount: ${amountMajor}`)
+  }
   const factor = 10 ** getCurrencyDecimals(currency);
   return Number(amountMinor || 0) / factor;
 }

@@ -6,6 +6,7 @@ import {
   OUTBOX_EVENT_TYPES,
 } from './constants.js';
 
+// In-process cache of BullMQ `Queue` producer instances keyed by queue name.
 const queueCache = new Map();
 
 /**

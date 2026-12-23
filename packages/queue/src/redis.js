@@ -40,6 +40,7 @@ export function parseRedisOptions(redisUrl, overrides = {}) {
   }
 
   const isTls = parsed.protocol === 'rediss:';
+  // Parse optional Redis database index from URL path (e.g. `redis://host:6379/2`).
   const dbIndex = parsed.pathname && parsed.pathname.length > 1
     ? Number.parseInt(parsed.pathname.slice(1), 10)
     : undefined;
@@ -55,6 +56,7 @@ export function parseRedisOptions(redisUrl, overrides = {}) {
     maxRetriesPerRequest: null,
     // Managed Redis (e.g. Upstash) recommends disabling READY check
     enableReadyCheck: false,
+    // Linear reconnect backoff capped at 15 seconds.
     retryStrategy(times) {
       return Math.min(times * 500, 15000);
     },
