@@ -17,7 +17,7 @@ We are building **MERN-first** (React, Express, Node.js, MongoDB/Mongoose, JavaS
 
 #### Backend (`apps/api` — Express.js + Mongoose + Zod + Swagger)
 - [x] Environment validation (`src/config/env.js`), structured Pino logging with secret redaction, request correlation IDs, Helmet security headers, strict CORS, rate limiting, NoSQL injection key sanitization, centralized safe error handler, and OpenAPI/Swagger UI at `/api/docs`.
-- [x] Complete PRD v1.4 MongoDB/Mongoose data model layer (`34` collections) with tenant-scoped compound indexes, unique constraints, append-only ledgers (`inventoryMovements`, `auditLogs`), integer minor-unit money fields, and `scripts/sync-indexes.js`.
+- [x] Complete PRD v1.4 MongoDB/Mongoose data model layer (`35` collections, including `quotations`) with tenant-scoped compound indexes, unique constraints, append-only ledgers (`inventoryMovements`, `auditLogs`), integer minor-unit money fields, and `scripts/sync-indexes.js`.
 - [x] **Auth & Multi-Tenant Security** (`/api/v1/auth`): user registration + atomic organization + Admin membership + default warehouse creation in a MongoDB transaction, bcryptjs password hashing, short-lived Bearer JWT access token, `HttpOnly` refresh token cookie with rotation & replay/reuse revocation, logout, `/auth/me`, forgot/reset password flow (dev token returned only in non-production while email delivery is deferred).
 - [x] **Organizations, Users & RBAC** (`/api/v1/organizations`, `/api/v1/users`): org settings (currency, timezone, grace period, risk thresholds), member listing/adding/role updates, profile & notification preferences, password change.
 - [x] **Warehouses** (`/api/v1/warehouses`): full CRUD & soft-archive.
@@ -33,7 +33,7 @@ We are building **MERN-first** (React, Express, Node.js, MongoDB/Mongoose, JavaS
 - [x] **Dashboard, Notifications, Audit & Jobs**: aggregated KPI/chart/alert/activity summary (`/api/v1/dashboard/summary`), deduplicated in-app notifications, append-only audit log API, and durable public `processingJobs` API (no Redis internals exposed).
 - [x] **AI/BullMQ-Ready Endpoints (Honest Stubs)**: `/api/v1/forecasts`, `/api/v1/models/forecasting`, `/api/v1/anomalies`, `/api/v1/simulations`, and `/api/v1/assistant` backed by real MongoDB schemas; live LLM chat returns HTTP `503` (`AI_SERVICE_NOT_CONFIGURED`) and job triggers persist queued MongoDB `processingJobs` records (`202 Accepted`) awaiting BullMQ + Python AI services.
 - [x] Idempotent synthetic demo seed script (`npm run seed`) with all 4 roles and realistic industrial data clearly marked as synthetic (fixed duplicate supplier-product modulo collision during Atlas seeding).
-- [x] **Live MongoDB Atlas Verification**: synced indexes across all `34` Mongoose models (`npm run db:indexes`), seeded synthetic demo organization (`Meridian Industrial Supply (Synthetic Demo)`), and verified `200 OK` responses across `/health`, `/auth/login`, `/auth/me`, `/dashboard/summary`, `/inventory`, `/inventory/alerts`, `/products`, `/suppliers`, `/purchase-orders`, `/invoices`, `/deliveries`, `/recommendations`, `/documents`, `/notifications`, `/audit`, and `/jobs`.
+- [x] **Live MongoDB Atlas Verification**: synced indexes across all `35` Mongoose models (`npm run db:indexes`), seeded synthetic demo organization (`Meridian Industrial Supply (Synthetic Demo)`), and verified `200 OK` responses across `/health`, `/auth/login`, `/auth/me`, `/dashboard/summary`, `/inventory`, `/inventory/alerts`, `/products`, `/suppliers`, `/purchase-orders`, `/invoices`, `/deliveries`, `/recommendations`, `/documents`, `/notifications`, `/audit`, and `/jobs`.
 - [x] **Layered Modular Refactor**:
   - Backend: centralized [routes/v1.js](apps/api/src/routes/v1.js), thin [app.js](apps/api/src/app.js), shared [serialize.js](apps/api/src/utils/serialize.js) & [tenantGuards.js](apps/api/src/utils/tenantGuards.js), `validateObjectIdParam`, clean `routes → controller → service` layering for `auth`, `documents`, and `dashboard`, and opt-in [dbHelper.js](apps/api/tests/dbHelper.js) so unit tests run in ~0.2s without starting MongoDB.
   - Frontend: centralized [endpoints.js](apps/web/src/api/endpoints.js) API map, [components/ui/index.js](apps/web/src/components/ui/index.js) barrel, reusable [useAsyncResource.js](apps/web/src/hooks/useAsyncResource.js) hook, and modular extracted modals/tabs for `Products`, `Suppliers`, `Inventory`, `Procurement`, and `Settings`.
@@ -84,18 +84,21 @@ We are building **MERN-first** (React, Express, Node.js, MongoDB/Mongoose, JavaS
 - [x] **Email delivery service (`packages/email`)**: pluggable `console` dev mode + `smtp` (**Nodemailer**) provider driven by the `notifications` BullMQ queue via transactional outbox. Branded XSS-safe HTML + plain-text templates for **password resets**, **organization invites**, and **critical stock / late-delivery alerts** (strictly honoring each user's `notificationPreferences.email` + category opt-in toggles; `devResetToken` / `temporaryPassword` remain non-production only). Scripts: `npm run test:email`.
 - [x] **S3 / MinIO Object Storage (`packages/storage`)**: modular `@supplysense/storage` workspace package (`LocalStorageAdapter` + `S3StorageAdapter` via AWS SDK v3 with `requestChecksumCalculation: 'WHEN_REQUIRED'` and `responseChecksumValidation: 'WHEN_REQUIRED'` for Cloudflare R2, Backblaze B2, MinIO, and AWS S3 compatibility). Supports direct browser presigned PUT uploads, single-pass server-side stream inspection (size, SHA-256, 4 KB magic-byte peek) with automatic S3 cleanup on invalid/oversized files, `?mode=url` presigned GET downloads (falling back to streaming on `local`), `S3` driver badge in Documents UI, credential redaction in API/worker logs, fail-fast env validation, and backward-compatible per-document driver resolution across API and Worker so legacy `local` documents stay readable after switching to `STORAGE_DRIVER=s3`. Scripts: `npm run test:storage`.
 
-#### Phase C — Python AI/ML Services (`ai-services/` — FastAPI + Pydantic + `uv`)
-- [ ] Versioned JSON Schema / OpenAPI contract sync (`Node <-> Python`) and resilient authenticated internal HTTP client (`ai-client` with timeouts, retries, circuit breakers).
-- [ ] **Document AI**: `PyMuPDF` + `PaddleOCR` (with `pytesseract` fallback) + `spaCy`/Transformers/LLM entity extraction with page/region confidence scores.
+#### Phase C — Python AI/ML Services (`ai-services/` — Standalone-First, `uv`, Python 3.12)
+- [x] **Python AI Project Skeleton (`ai-services/`)**: pinned Python 3.12 via `uv` (`pyproject.toml` + `uv.lock`), Pydantic Settings (`app/core/`), Decimal `ROUND_HALF_UP` minor-unit math/normalizer/SHA-256 helpers (`app/common/`), and Pydantic v2 OCR/layout contracts (`app/schemas/document_ocr.py`).
+- [x] **Synthetic Data & Sample Document Generator (`datasets/generator/`)** — [docs/data-generation.md](docs/data-generation.md): deterministic seeded generator (`smoke`, `model`, `load` profiles). `model` (`seed=42`) emits 250 SKUs, 20 suppliers (incl. cold-start), 584 multi-currency offers, 551,880 daily sales rows (36 months), 3,400 POs / 7,363 PO lines, 3,232 deliveries, 3,032 invoices, 420 quotations, separate anti-leakage `labels/` (244 true price anomalies + 616 hard negatives + stockout uncensored demand), 1,000 labeled product-matching pairs, and 64 multi-layout sample docs (PDF digital/hybrid/mild/heavy, PNG, JPEG, CSV, XLSX + prompt-injection & duplicate SHA-256 fixtures).
+- [x] **Document OCR & Layout Extraction (`ai-services/app/document_ai/`)** — [docs/ai-pipeline.md](docs/ai-pipeline.md): standalone hybrid `PyMuPDF` + pluggable OCR (`RapidOCR` PP-OCRv4 ONNX default on macOS/CPU, `PaddleOCR` Linux extra, `pytesseract` fallback) + OpenCV preprocessing (EXIF, upscale, projection-profile deskew, CLAHE, bilateral denoise) + reading-order clustering, semantic region classification, vector/geometry table reconstruction, raw KV pair extraction, native CSV/XLSX reader, magic-byte validation, prompt-injection warning flags, and interactive HTML visual inspector (`ai-services/eval_reports/ocr_inspector.html`).
+  - *Measured 64-doc benchmark:* **100.0%** Critical Value / Table Row / Table SKU / KV Key / Prompt-Injection Recall, **0.07%** no-space CER (`2.65%` raw CER due to RapidOCR `ch_PP-OCRv4_rec` Latin spacing), **0.02°–0.03°** skew error, **7× CER reduction** from preprocessing on heavy scans (`32.9% → 4.7%`), `17/17` `pytest`, `ruff` clean, `17/17` Playwright live inspector + Node magic-byte parity checks.
+- [ ] **Structured NLP Entity Extraction** (next chunk): typed extraction of all 4 doc types into `documents.extraction` with field-level confidence & page refs.
 - [ ] **Product Matching**: `Sentence Transformers` (`all-MiniLM-L6-v2`) embeddings + MongoDB Vector Search (`$vectorSearch`) or tenant-scoped cosine-similarity fallback.
 - [ ] **Demand Forecasting**: seasonal-naive, moving-average, exponential-smoothing baselines + global `XGBoost` quantile regression (`P10`/`P50`/`P90`) with quantile-crossing checks & time-based backtesting.
 - [ ] **Price Anomaly Detection**: scikit-learn `IsolationForest` + robust IQR/median baselines.
 - [ ] **Supplier Delivery Risk**: `XGBoost` classifier vs calibrated `LogisticRegression` baseline with point-in-time features.
 - [ ] **Procurement Optimization**: Google OR-Tools LP/MIP/CP solver with independent hard-constraint validation & uncertainty-aware safety stock.
 - [ ] **Policy Simulation Engine**: day-by-day no-look-ahead backtest harness (`fixed ROP` / `min-max` vs SupplySense).
-- [ ] **AI Procurement Assistant (Could Tier)**: Python LLM SDK + grounded tenant-scoped RAG tools.
+- [ ] **LLM Explanations & AI Procurement Assistant**: Python LLM SDK adapter + numeric-grounding verifier + tenant-scoped RAG tools.
 - [ ] **Model Monitoring & Retraining**: champion/challenger promotion, MongoDB model registry runs, scheduled forecast-vs-actual snapshots.
-- [ ] **Synthetic Data Generator** (`datasets/generator/`): seeded Python generator for model-training & load-test datasets + sample PDFs/invoices.
+- [ ] **FastAPI & BullMQ Integration**: versioned JSON Schema / OpenAPI contract sync (`Node <-> Python`) and resilient authenticated internal `ai-client` once standalone models are verified.
 
 #### Phase D — Production Hardening, Testing & DevOps
 - [x] Playwright end-to-end suite (`npm run test:e2e`, `e2e/qa-suite.mjs`).
@@ -150,7 +153,7 @@ Supply Sense/
             └── __tests__/        # Vitest + React Testing Library tests (9 tests)
 ```
 
-> Note: `ai-services/`, `infrastructure/`, and `datasets/` are intentionally omitted until Phase C / Phase D begin.
+> Note: `infrastructure/` is intentionally omitted until Phase D begins. `ai-services/` and `datasets/generator/` currently hold verified standalone Phase C Chunk 1 modules; integration with `apps/api` and `apps/worker` happens after standalone model verification.
 
 ---
 
@@ -223,4 +226,12 @@ npm run test:api     # Jest + Supertest against mongodb-memory-server replica se
 npm run test:web     # Vitest + React Testing Library (9 tests)
 npm run build        # Vite production build for apps/web
 npm run test:e2e     # Playwright headless Chrome E2E suite (39 checks)
+
+# Phase C Standalone Python AI (Chunk 1: Generator + Document OCR & Layout)
+uv sync --directory ai-services --extra data --extra ocr --extra dev
+ai-services/.venv/bin/python -m datasets.generator --profile model --seed 42
+ai-services/.venv/bin/python -m app.document_ai.evaluation.runner --ablation
+ai-services/.venv/bin/ruff check --config ai-services/pyproject.toml ai-services/app ai-services/tests datasets/generator
+ai-services/.venv/bin/pytest -c ai-services/pyproject.toml ai-services/tests
+node e2e/ocr-inspector.mjs  # Playwright live OCR inspector + 64-doc Node magic-byte parity
 ```

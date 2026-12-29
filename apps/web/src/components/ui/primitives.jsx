@@ -492,14 +492,14 @@ export function Modal({ open, onClose, title, children, size = 'md' }) {
         className="flex items-center justify-between gap-4 border-b px-5 py-4 shrink-0"
         style={{ borderColor: 'var(--border-subtle)' }}
       >
-        <h2 id={titleId} className="text-lg font-semibold m-0" style={{ color: 'var(--text-primary)' }}>
+        <h2 id={titleId} className="text-lg font-semibold m-0 min-w-0 break-words" style={{ color: 'var(--text-primary)' }}>
           {title}
         </h2>
         <button
           type="button"
           onClick={() => dialogRef.current?.close()}
           aria-label="Close dialog"
-          className="rounded-lg p-1.5 cursor-pointer hover:opacity-80"
+          className="rounded-lg p-1.5 shrink-0 cursor-pointer hover:opacity-80"
           style={{ color: 'var(--text-muted)', background: 'var(--bg-subtle)' }}
         >
           <X className="h-4 w-4" aria-hidden="true" />

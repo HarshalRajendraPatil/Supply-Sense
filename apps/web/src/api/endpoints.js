@@ -1,4 +1,4 @@
-import { apiDownload, apiEventStream, apiRequest } from './client.js';
+import { apiDownload, apiEventStream, apiFetchBlob, apiRequest } from './client.js';
 
 /**
  * Single readable map of all SupplySense backend endpoints.
@@ -172,6 +172,9 @@ export const documentsApi = {
   initiateUpload: (body) => apiRequest('/documents/upload/initiate', { method: 'POST', body }),
   completeUpload: (id) => apiRequest(`/documents/${id}/upload/complete`, { method: 'POST' }),
   download: (id, fileName) => apiDownload(`/documents/${id}/download`, fileName),
+  getExtraction: (id) => apiRequest(`/documents/${id}/extraction`),
+  autoFillExtraction: (id) => apiRequest(`/documents/${id}/extraction/auto-fill`, { method: 'POST' }),
+  fetchPreviewBlob: (id) => apiFetchBlob(`/documents/${id}/download?inline=1`),
   updateExtraction: (id, body) =>
     apiRequest(`/documents/${id}/extraction`, { method: 'PATCH', body }),
   approve: (id, body) => apiRequest(`/documents/${id}/approve`, { method: 'POST', body }),

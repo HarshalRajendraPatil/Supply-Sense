@@ -14,3 +14,16 @@ e2e/artifacts/
 .DS_Store
 .vscode/
 .idea/
+
+# Python AI services & generated datasets (Phase C)
+ai-services/.venv/
+ai-services/.models/
+**/__pycache__/
+**/.pytest_cache/
+**/.ruff_cache/
+*.pyc
+datasets/synthetic/
+datasets/load_test/
+datasets/sample_documents/
+datasets/evaluation/documents_gt/
+ai-services/eval_reports/artifacts/

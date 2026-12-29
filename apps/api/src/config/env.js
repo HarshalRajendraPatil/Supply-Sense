@@ -46,6 +46,16 @@ const envSchema = z.object({
     .optional()
     .transform((v) => (v === undefined ? undefined : v === 'true')),
   LATE_DELIVERY_GRACE_DAYS: z.coerce.number().int().min(0).max(30).default(0),
+  AI_SERVICE_URL: z.preprocess(
+    (v) => (typeof v === 'string' && v.trim() === '' ? undefined : v),
+    z.string().trim().url().optional(),
+  ),
+  AI_SERVICE_TOKEN: z.string().optional().default(''),
+  AI_OCR_ENABLED: z
+    .enum(['true', 'false'])
+    .optional()
+    .transform((v) => v === 'true'),
+  AI_OCR_TIMEOUT_MS: z.coerce.number().int().min(1000).max(300000).default(60000),
 });
 
 const parsed = envSchema.safeParse(process.env);
@@ -85,6 +95,7 @@ export const env = Object.freeze({
   isProduction: data.NODE_ENV === 'production',
   isTest: data.NODE_ENV === 'test',
   queueConfigured: Boolean(data.REDIS_URL),
+  aiOcrConfigured: Boolean(data.AI_OCR_ENABLED && data.AI_SERVICE_URL),
   storageConfigured:
     data.STORAGE_DRIVER === 'local' ||
     Boolean(data.S3_BUCKET && data.S3_ACCESS_KEY_ID && data.S3_SECRET_ACCESS_KEY),

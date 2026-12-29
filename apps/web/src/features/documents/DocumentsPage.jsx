@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Download, Eye, FileEdit, Upload } from 'lucide-react';
 import { DOCUMENT_TYPES, PERMISSIONS } from '@supplysense/contracts';
-import { documentsApi, procurementApi, productsApi, suppliersApi, warehousesApi } from '../../api/endpoints.js';
+import { documentsApi, jobsApi, procurementApi, productsApi, suppliersApi, warehousesApi } from '../../api/endpoints.js';
 import { useAuth } from '../../context/AuthContext.jsx';
 import { useToast } from '../../context/ToastContext.jsx';
 import { useDebounce } from '../../hooks/useDebounce.js';
@@ -108,6 +108,23 @@ export function DocumentsPage() {
     loadDocs();
   }, [loadDocs]);
 
+  // Live SSE refresh whenever a background document OCR job updates status
+  useEffect(() => {
+    const controller = new AbortController();
+    const stop = jobsApi.stream({
+      signal: controller.signal,
+      onEvent: (eventName, payload) => {
+        if (eventName === 'job' && payload?.entityType === 'document') {
+          loadDocs();
+        }
+      },
+    });
+    return () => {
+      stop?.();
+      controller.abort();
+    };
+  }, [loadDocs]);
+
   async function handleUpload(e) {
     e.preventDefault();
     const file = uploadForm.file;
@@ -151,7 +168,9 @@ export function DocumentsPage() {
       toast.success(
         completed.document.isDuplicate
           ? 'Uploaded — flagged as duplicate SHA-256 hash!'
-          : 'Document uploaded and ready for review',
+          : completed.document.processingStatus === 'queued'
+            ? 'Uploaded and queued for Document OCR & layout extraction'
+            : 'Document uploaded and ready for review',
       );
       setUploadOpen(false);
       setUploadForm({ documentType: 'invoice', supplierId: '', file: null });
@@ -167,7 +186,7 @@ export function DocumentsPage() {
     <div>
       <PageHeader
         title="Document Management"
-        subtitle="Signed object storage (Local / S3-compatible R2 / MinIO) with SHA-256 duplicate checks and manual review/approval. Automated OCR/NLP unlocks in Phase C Python AI."
+        subtitle="Signed object storage (Local / S3-compatible R2 / MinIO), SHA-256 duplicate checks, live BullMQ OCR + NLP auto-fill, and human approval."
         actions={
           can(PERMISSIONS.DOCUMENTS_WRITE) && (
             <Button onClick={() => setUploadOpen(true)}>
@@ -205,10 +224,33 @@ export function DocumentsPage() {
             key: 'originalFileName',
             label: 'File Name',
             render: (r) => (
-              <div className="flex items-center gap-2 flex-wrap">
-                <span className="font-medium">{r.originalFileName}</span>
+              <div className="flex flex-col gap-1 max-w-full sm:max-w-[260px] whitespace-normal min-w-0">
+                <span className="font-medium leading-snug" style={{ overflowWrap: 'anywhere' }} title={r.originalFileName}>
+                  {r.originalFileName}
+                </span>
+                <div className="flex items-center gap-1.5 flex-wrap">
                 {r.storageDriver === 's3' && <Badge tone="info" showIcon={false}>S3</Badge>}
                 {r.isDuplicate && <Badge tone="warning">Duplicate Hash</Badge>}
+                {r.ocr?.securityFlags?.length > 0 && (
+                  <Badge tone="warning">Security Flag ({r.ocr.securityFlags.length})</Badge>
+                )}
+                {r.ocr?.status === 'completed' && !r.ocr?.securityFlags?.length && (
+                  <Badge tone="success" showIcon={false}>
+                    OCR {Math.round((r.ocr.avgConfidence || 0) * 100)}%
+                  </Badge>
+                )}
+                {r.ocr?.status === 'needs_review' && !r.ocr?.securityFlags?.length && (
+                  <Badge tone="warning" showIcon={false}>
+                    OCR Review
+                  </Badge>
+                )}
+                {r.ocr?.status === 'unavailable' && (
+                  <Badge tone="pending" showIcon={false}>OCR Unavailable</Badge>
+                )}
+                {r.extraction?.source === 'ocr_nlp' && (
+                  <Badge tone="info" showIcon={false}>Auto-filled</Badge>
+                )}
+                </div>
               </div>
             ),
           },
@@ -302,7 +344,19 @@ export function DocumentsPage() {
         purchaseOrders={purchaseOrders}
         defaultCurrency={organization?.defaultCurrency || 'INR'}
         canApprove={can(PERMISSIONS.DOCUMENTS_APPROVE)}
+        canCreateSupplier={can(PERMISSIONS.SUPPLIERS_WRITE)}
+        canCreateProduct={can(PERMISSIONS.PRODUCTS_WRITE)}
         readOnly={!can(PERMISSIONS.DOCUMENTS_WRITE)}
+        onSupplierCreated={(created) =>
+          setSuppliers((prev) =>
+            prev.some((s) => s.id === created.id) ? prev : [...prev, created],
+          )
+        }
+        onProductCreated={(created) =>
+          setProducts((prev) =>
+            prev.some((p) => p.id === created.id) ? prev : [...prev, created],
+          )
+        }
         onClose={() => setReviewDoc(null)}
         onUpdated={loadDocs}
       />

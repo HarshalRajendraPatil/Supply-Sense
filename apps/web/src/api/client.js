@@ -143,6 +143,32 @@ export async function apiDownload(path, fallbackFileName = 'document', _retried 
   URL.revokeObjectURL(url);
 }
 
+/** Fetches a protected binary resource (e.g. inline image preview) as a Blob with 401 refresh. */
+export async function apiFetchBlob(path, _retried = false) {
+  const headers = {};
+  if (memoryAccessToken) headers.Authorization = `Bearer ${memoryAccessToken}`;
+  const res = await fetch(path.startsWith('/api') ? path : `/api/v1${path}`, {
+    credentials: 'include',
+    headers,
+  });
+  if (res.status === 401 && !_retried) {
+    const refreshed = await attemptRefresh();
+    if (refreshed?.accessToken) {
+      return apiFetchBlob(path, true);
+    }
+    onUnauthorizedHandler?.();
+  }
+  if (!res.ok) {
+    const payload = await res.json().catch(() => null);
+    throw new ApiError(
+      payload?.error?.message || `Failed to load file preview (${res.status})`,
+      res.status,
+      payload?.error?.code || 'PREVIEW_ERROR',
+    );
+  }
+  return res.blob();
+}
+
 /**
  * Parses an SSE chunk buffer into `{ event, data }` frames, ignoring comment heartbeats.
  */

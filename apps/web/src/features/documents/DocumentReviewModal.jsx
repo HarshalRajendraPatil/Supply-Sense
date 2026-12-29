@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { Check, XCircle } from 'lucide-react';
+import { AlertTriangle, Check, ShieldAlert, Sparkles, UserPlus, XCircle } from 'lucide-react';
 import { CURRENCIES } from '@supplysense/contracts';
 import { calculateLineTotalMinor, computeInvoicePoComparison } from '@supplysense/utils';
 import { documentsApi, procurementApi } from '../../api/endpoints.js';
@@ -11,13 +11,15 @@ import {
   hydrateLineItems,
   LineItemsEditor,
 } from '../../components/LineItemsEditor.jsx';
-import { Button, Card, DataTable, Field, Input, Modal, Select, StatusBadge } from '../../components/ui/index.js';
+import { Button, Card, DataTable, Field, Input, Modal, Select, StatusBadge, Tabs } from '../../components/ui/index.js';
 import { InvoicePoComparisonCard } from '../procurement/InvoicePoComparisonCard.jsx';
+import { OcrResultsPanel } from './OcrResultsPanel.jsx';
+import { QuickAddSupplierCard } from './QuickCreateCards.jsx';
 
 const TYPE_META = {
   invoice: {
     description:
-      'Enter or verify supplier invoice fields manually until Python OCR/NLP extraction is connected. Approving creates a verified Invoice in Procurement → Invoices.',
+      'Review and override auto-filled supplier invoice fields, then approve to create a verified Invoice in Procurement → Invoices.',
     numberLabel: 'Invoice Number',
     numberPlaceholder: 'INV-1045',
     dateLabel: 'Invoice Date',
@@ -63,7 +65,11 @@ export function DocumentReviewModal({
   purchaseOrders = EMPTY_LIST,
   defaultCurrency = 'INR',
   canApprove = false,
+  canCreateSupplier = false,
+  canCreateProduct = false,
   readOnly = false,
+  onSupplierCreated = null,
+  onProductCreated = null,
   onClose,
   onUpdated,
 }) {
@@ -73,6 +79,12 @@ export function DocumentReviewModal({
   const [rejectReason, setRejectReason] = useState('');
   const [linkedPoDetail, setLinkedPoDetail] = useState(null);
   const [receiveIntoInventory, setReceiveIntoInventory] = useState(true);
+  const [modalTab, setModalTab] = useState('form');
+  const [ocrData, setOcrData] = useState(null);
+  const [ocrLoading, setOcrLoading] = useState(false);
+  const [autoFilling, setAutoFilling] = useState(false);
+  const [extractionMeta, setExtractionMeta] = useState(null);
+  const [showQuickAddSupplier, setShowQuickAddSupplier] = useState(false);
   const [form, setForm] = useState({
     supplierId: '',
     warehouseId: '',
@@ -95,29 +107,80 @@ export function DocumentReviewModal({
     doc && (readOnly || ['completed', 'rejected'].includes(doc.processingStatus)),
   );
 
+  function applyExtractionToForm(sourceDoc, extObj) {
+    const currency = extObj?.currency || defaultCurrency;
+    setForm({
+      supplierId: sourceDoc?.supplier?.id || sourceDoc?.supplierId?._id || sourceDoc?.supplierId || '',
+      warehouseId: extObj?.warehouseId?._id || extObj?.warehouseId || warehouses[0]?.id || '',
+      purchaseOrderId: extObj?.purchaseOrderId?._id || extObj?.purchaseOrderId || '',
+      invoiceNumber: extObj?.invoiceNumber || '',
+      invoiceDate: extObj?.invoiceDate || new Date().toISOString().slice(0, 10),
+      promisedDeliveryDate: extObj?.promisedDeliveryDate || new Date(Date.now() + 7 * 86400000).toISOString().slice(0, 10),
+      validUntil: extObj?.validUntil || '',
+      leadTimeDays: extObj?.leadTimeDays ?? '',
+      paymentTerms: extObj?.paymentTerms || 'Net 30',
+      supplierTaxId: extObj?.supplierTaxId || '',
+      currency,
+      notes: extObj?.notes || '',
+    });
+    setLineItems(hydrateLineItems(extObj?.lineItems, currency));
+    setExtractionMeta(
+      extObj
+        ? {
+            source: extObj.source || 'none',
+            avgConfidence: extObj.avgConfidence ?? null,
+            needsReview: Boolean(extObj.needsReview),
+            fieldMeta: extObj.fieldMeta || {},
+            validationIssues: Array.isArray(extObj.validationIssues) ? extObj.validationIssues : [],
+            supplierMatch: extObj.supplierMatch || null,
+            poMatch: extObj.poMatch || null,
+            supplierName: extObj.supplierName || '',
+            supplierCode: extObj.supplierCode || '',
+          }
+        : null,
+    );
+  }
+
   useEffect(() => {
     if (!doc) return;
-    const currency = doc.extraction?.currency || defaultCurrency;
     setRejectMode(false);
     setRejectReason('');
     setReceiveIntoInventory(true);
     setLinkedPoDetail(null);
-    setForm({
-      supplierId: doc.supplier?.id || doc.supplierId?._id || doc.supplierId || '',
-      warehouseId: doc.extraction?.warehouseId?._id || doc.extraction?.warehouseId || warehouses[0]?.id || '',
-      purchaseOrderId: doc.extraction?.purchaseOrderId?._id || doc.extraction?.purchaseOrderId || '',
-      invoiceNumber: doc.extraction?.invoiceNumber || '',
-      invoiceDate: doc.extraction?.invoiceDate || new Date().toISOString().slice(0, 10),
-      promisedDeliveryDate: doc.extraction?.promisedDeliveryDate || new Date(Date.now() + 7 * 86400000).toISOString().slice(0, 10),
-      validUntil: doc.extraction?.validUntil || '',
-      leadTimeDays: doc.extraction?.leadTimeDays ?? '',
-      paymentTerms: doc.extraction?.paymentTerms || 'Net 30',
-      supplierTaxId: doc.extraction?.supplierTaxId || '',
-      currency,
-      notes: doc.extraction?.notes || '',
-    });
-    setLineItems(hydrateLineItems(doc.extraction?.lineItems, currency));
+    setShowQuickAddSupplier(false);
+    applyExtractionToForm(doc, doc.extraction);
+    setOcrData(doc.ocr || null);
+    // Always open straight onto the Review & Approve Form when fields are auto-filled or ready
+    setModalTab('form');
   }, [doc?.id, defaultCurrency]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  useEffect(() => {
+    if (!doc?.id) {
+      setOcrData(null);
+      return undefined;
+    }
+    let active = true;
+    setOcrLoading(true);
+    documentsApi
+      .getExtraction(doc.id)
+      .then((res) => {
+        if (!active) return;
+        const nextOcr = res?.ocr || null;
+        setOcrData(nextOcr);
+        if (res?.extraction && res.extraction.source === 'ocr_nlp') {
+          applyExtractionToForm(res, res.extraction);
+        }
+      })
+      .catch(() => {
+        // Non-blocking fallback: review form remains usable
+      })
+      .finally(() => {
+        if (active) setOcrLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [doc?.id]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     if (!doc || isReadOnly || !form.purchaseOrderId || !['invoice', 'delivery_receipt'].includes(docType)) {
@@ -285,6 +348,52 @@ export function DocumentReviewModal({
     }
   }
 
+  async function handleAutoFill() {
+    if (!doc) return;
+    setAutoFilling(true);
+    try {
+      const res = await documentsApi.autoFillExtraction(doc.id);
+      if (res?.document) {
+        applyExtractionToForm(res.document, res.document.extraction);
+        const st = res.stats || {};
+        toast.success(
+          `Auto-filled from OCR: ${st.lineItemsMatched ?? 0}/${st.lineItemsTotal ?? 0} product(s) matched` +
+            `${st.supplierMatched ? ` • Supplier matched (${st.supplierMatchedBy})` : ''}`,
+        );
+        onUpdated?.();
+      }
+    } catch (err) {
+      toast.error(err.message);
+    } finally {
+      setAutoFilling(false);
+    }
+  }
+
+  function formatSupplierHint() {
+    const sm = extractionMeta?.supplierMatch;
+    if (!sm) return undefined;
+    if (sm.matched) {
+      const pct = sm.confidence ? ` · ${Math.round(sm.confidence * 100)}%` : '';
+      return `Auto-matched by ${String(sm.matchedBy || 'catalog').replace(/_/g, ' ')}${pct}`;
+    }
+    const raw = sm.extractedName || sm.extractedCode || extractionMeta?.supplierName;
+    return raw ? `Document says "${raw}" — not in suppliers yet; select manually.` : undefined;
+  }
+
+  function formatFieldHint(key) {
+    const metaEntry = extractionMeta?.fieldMeta?.[key];
+    if (!metaEntry || extractionMeta?.source !== 'ocr_nlp') return undefined;
+    const pct = metaEntry.confidence != null ? `${Math.round(metaEntry.confidence * 100)}%` : '';
+    const prefix = metaEntry.validationStatus === 'needs_review' ? 'Verify' : 'Auto-filled';
+    return `${prefix}${pct ? ` (${pct})` : ''}${metaEntry.page ? ` · p.${metaEntry.page}` : ''}`;
+  }
+
+  const securityFlags = Array.isArray(ocrData?.securityFlags) ? ocrData.securityFlags : [];
+  const validationIssues = Array.isArray(extractionMeta?.validationIssues) ? extractionMeta.validationIssues : [];
+  const canAutoFill = Boolean(
+    !isReadOnly && ocrData && ['completed', 'needs_review'].includes(ocrData.status),
+  );
+
   const destinationLink = doc?.approvedInvoiceId
     ? { to: '/procurement?tab=invoices', label: 'Open Procurement → Invoices' }
     : doc?.approvedPurchaseOrderId
@@ -297,7 +406,39 @@ export function DocumentReviewModal({
 
   return (
     <Modal open={Boolean(doc)} onClose={onClose} title={doc ? `${isReadOnly ? 'View' : 'Review'}: ${doc.originalFileName}` : 'Document'} size="lg">
-      {doc && isReadOnly && (
+      {doc && (
+        <Tabs
+          ariaLabel="Document modal views"
+          activeTab={modalTab}
+          onChange={setModalTab}
+          tabs={[
+            { id: 'form', label: isReadOnly ? 'Document Summary' : 'Review & Approve Form' },
+            {
+              id: 'ocr',
+              label: 'OCR & Layout',
+              count: securityFlags.length > 0 ? securityFlags.length : undefined,
+            },
+          ]}
+        />
+      )}
+      {doc && modalTab === 'ocr' && (
+        <div className="space-y-4">
+          <OcrResultsPanel
+            docId={doc.id}
+            mimeType={doc.mimeType}
+            processingStatus={doc.processingStatus}
+            ocr={ocrData}
+            loading={ocrLoading}
+          />
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t" style={{ borderColor: 'var(--border-subtle)' }}>
+            <Button variant="secondary" onClick={onClose}>Close</Button>
+            <Button onClick={() => setModalTab('form')}>
+              {isReadOnly ? 'Open Document Summary' : 'Continue to Review Form'}
+            </Button>
+          </div>
+        </div>
+      )}
+      {doc && modalTab === 'form' && isReadOnly && (
         <div className="space-y-4">
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
             <Card className="p-3">
@@ -349,7 +490,7 @@ export function DocumentReviewModal({
           </div>
         </div>
       )}
-      {doc && !isReadOnly && (
+      {doc && modalTab === 'form' && !isReadOnly && (
         <form
           onSubmit={(e) => {
             e.preventDefault();
@@ -361,9 +502,109 @@ export function DocumentReviewModal({
             {meta.description}
           </p>
 
+          {/* Auto-fill status banner & one-click re-run from stored OCR */}
+          {(extractionMeta?.source === 'ocr_nlp' || canAutoFill) && (
+            <div
+              className="rounded-xl border p-3 flex flex-wrap items-center justify-between gap-2"
+              style={{
+                borderColor: extractionMeta?.source === 'ocr_nlp' ? 'var(--info-border)' : 'var(--border-subtle)',
+                background: extractionMeta?.source === 'ocr_nlp' ? 'var(--info-bg)' : 'var(--bg-subtle)',
+                color: extractionMeta?.source === 'ocr_nlp' ? 'var(--info-text)' : 'var(--text-secondary)',
+              }}
+              data-testid="autofill-banner"
+            >
+              <div className="flex items-center gap-2 text-xs min-w-0 flex-wrap">
+                <Sparkles className="h-4 w-4 shrink-0" aria-hidden="true" />
+                {extractionMeta?.source === 'ocr_nlp' ? (
+                  <span>
+                    <strong>Auto-filled from OCR/NLP</strong>
+                    {extractionMeta.avgConfidence != null
+                      ? ` (${Math.round(extractionMeta.avgConfidence * 100)}% avg confidence)`
+                      : ''}
+                    . Override any field below before approving.
+                  </span>
+                ) : (
+                  <span>
+                    {extractionMeta?.source === 'manual'
+                      ? 'Showing manual edits. Re-run Auto-Fill to reset fields from OCR.'
+                      : 'OCR data is ready. Click Auto-Fill to populate this form automatically.'}
+                  </span>
+                )}
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                {canAutoFill && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="secondary"
+                    loading={autoFilling}
+                    onClick={handleAutoFill}
+                  >
+                    <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
+                    {extractionMeta?.source === 'ocr_nlp' ? 'Re-run Auto-Fill' : 'Auto-Fill from OCR'}
+                  </Button>
+                )}
+              </div>
+            </div>
+          )}
+
+          {/* Security Warning Banner directly on Review Form so prompt injections are never missed */}
+          {securityFlags.length > 0 && (
+            <div
+              className="rounded-xl border p-3 space-y-1 text-xs"
+              style={{
+                borderColor: 'var(--warning-border)',
+                background: 'var(--warning-bg)',
+                color: 'var(--warning-text)',
+              }}
+              role="alert"
+            >
+              <div className="flex items-center gap-1.5 font-semibold">
+                <ShieldAlert className="h-4 w-4 shrink-0" aria-hidden="true" />
+                {securityFlags.length} Security {securityFlags.length === 1 ? 'Flag' : 'Flags'} Detected in Document Text (Untrusted Data)
+              </div>
+              <p className="m-0">
+                Suspicious instruction-like phrasing was flagged in OCR text. Verify every number and supplier manually.
+              </p>
+            </div>
+          )}
+
+          {/* Cross-check validation notices (total mismatches, unmatched supplier/SKUs) */}
+          {validationIssues.length > 0 && extractionMeta?.source === 'ocr_nlp' && (
+            <div
+              className="rounded-xl border p-3 space-y-1 text-xs"
+              style={{
+                borderColor: 'var(--border-subtle)',
+                background: 'var(--bg-subtle)',
+                color: 'var(--text-secondary)',
+              }}
+              data-testid="validation-issues-box"
+            >
+              <div className="flex items-center gap-1.5 font-semibold" style={{ color: 'var(--text-primary)' }}>
+                <AlertTriangle className="h-3.5 w-3.5 shrink-0" style={{ color: 'var(--warning-text)' }} aria-hidden="true" />
+                Review notes ({validationIssues.length})
+              </div>
+              <ul className="m-0 pl-4 space-y-0.5">
+                {validationIssues.map((issue, idx) => (
+                  <li key={`${issue.code}-${idx}`}>{issue.message}</li>
+                ))}
+              </ul>
+            </div>
+          )}
+
           {docType === 'delivery_receipt' ? (
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <Field label="Linked Purchase Order (Confirmed / Partial)" htmlFor="ext-po" required>
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <Field
+                label="Linked Purchase Order (Confirmed / Partial)"
+                htmlFor="ext-po"
+                required
+                hint={
+                  formatFieldHint('purchaseOrderId') ||
+                  (extractionMeta?.poMatch && extractionMeta.poMatch.status !== 'none' && extractionMeta.poMatch.status !== 'matched'
+                    ? extractionMeta.poMatch.message
+                    : undefined)
+                }
+              >
                 <Select id="ext-po" value={form.purchaseOrderId} onChange={set('purchaseOrderId')} required>
                   <option value="">Select PO...</option>
                   {eligiblePos.map((po) => (
@@ -371,21 +612,124 @@ export function DocumentReviewModal({
                   ))}
                 </Select>
               </Field>
-              <Field label={meta.dateLabel} htmlFor="ext-date" required>
+              <Field label={meta.numberLabel} htmlFor="ext-inv" hint={formatFieldHint('document_number')}>
+                <Input id="ext-inv" value={form.invoiceNumber} onChange={set('invoiceNumber')} placeholder={meta.numberPlaceholder} />
+              </Field>
+              <Field label={meta.dateLabel} htmlFor="ext-date" required hint={formatFieldHint('document_date')}>
                 <Input id="ext-date" type="date" value={form.invoiceDate} onChange={set('invoiceDate')} required />
               </Field>
             </div>
           ) : (
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <Field label="Supplier" htmlFor="ext-sup" required>
-                <Select id="ext-sup" value={form.supplierId} onChange={set('supplierId')} required>
-                  <option value="">Select supplier...</option>
-                  {suppliers.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
-                </Select>
-              </Field>
-              <Field label={meta.numberLabel} htmlFor="ext-inv" required>
-                <Input id="ext-inv" value={form.invoiceNumber} onChange={set('invoiceNumber')} placeholder={meta.numberPlaceholder} required />
-              </Field>
+            <div className="space-y-2.5">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <Field label="Supplier" htmlFor="ext-sup" required hint={formatSupplierHint()}>
+                  <Select id="ext-sup" value={form.supplierId} onChange={set('supplierId')} required>
+                    <option value="">Select supplier...</option>
+                    {suppliers.map((s) => <option key={s.id} value={s.id}>{s.name}{s.code ? ` (${s.code})` : ''}</option>)}
+                  </Select>
+                </Field>
+                <Field label={meta.numberLabel} htmlFor="ext-inv" required hint={formatFieldHint('document_number')}>
+                  <Input id="ext-inv" value={form.invoiceNumber} onChange={set('invoiceNumber')} placeholder={meta.numberPlaceholder} required />
+                </Field>
+              </div>
+
+              {/* "Did you mean?" supplier candidate pills + inline Quick-Add Supplier */}
+              {((Array.isArray(extractionMeta?.supplierMatch?.candidates) &&
+                extractionMeta.supplierMatch.candidates.length > 0) ||
+                (!form.supplierId && canCreateSupplier)) && (
+                <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {Array.isArray(extractionMeta?.supplierMatch?.candidates) &&
+                      extractionMeta.supplierMatch.candidates.length > 0 && (
+                        <>
+                          <span style={{ color: 'var(--text-muted)' }}>Did you mean:</span>
+                          {extractionMeta.supplierMatch.candidates.map((cand) => (
+                            <button
+                              key={cand.id}
+                              type="button"
+                              onClick={() => {
+                                setForm((p) => ({ ...p, supplierId: cand.id }));
+                                setExtractionMeta((prev) =>
+                                  prev
+                                    ? {
+                                        ...prev,
+                                        supplierMatch: {
+                                          ...prev.supplierMatch,
+                                          matched: true,
+                                          matchedBy: 'manual_suggestion',
+                                          confidence: cand.score,
+                                          candidates: [],
+                                        },
+                                      }
+                                    : prev,
+                                );
+                              }}
+                              className="inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 cursor-pointer hover:opacity-85 transition-opacity"
+                              style={{
+                                borderColor: 'var(--brand)',
+                                background: 'var(--brand-soft)',
+                                color: 'var(--brand-soft-text)',
+                              }}
+                            >
+                              <span className="font-medium">{cand.name}</span>
+                              {cand.code && <span className="font-mono-data">({cand.code})</span>}
+                              <span>· {Math.round((cand.score || 0) * 100)}%</span>
+                            </button>
+                          ))}
+                        </>
+                      )}
+                  </div>
+                  {!form.supplierId && canCreateSupplier && !showQuickAddSupplier && (
+                    <button
+                      type="button"
+                      onClick={() => setShowQuickAddSupplier(true)}
+                      className="inline-flex items-center gap-1 text-xs font-medium cursor-pointer hover:underline"
+                      style={{ color: 'var(--brand)' }}
+                    >
+                      <UserPlus className="h-3.5 w-3.5" aria-hidden="true" />
+                      Quick-Add Supplier
+                    </button>
+                  )}
+                </div>
+              )}
+
+              {showQuickAddSupplier && (
+                <QuickAddSupplierCard
+                  initialName={extractionMeta?.supplierName || extractionMeta?.supplierMatch?.extractedName || ''}
+                  initialCode={extractionMeta?.supplierCode || extractionMeta?.supplierMatch?.extractedCode || ''}
+                  initialTaxId={form.supplierTaxId}
+                  initialPaymentTerms={form.paymentTerms || 'Net 30'}
+                  initialCurrency={form.currency || defaultCurrency}
+                  onCancel={() => setShowQuickAddSupplier(false)}
+                  onCreated={(created) => {
+                    onSupplierCreated?.(created);
+                    setForm((p) => ({
+                      ...p,
+                      supplierId: created.id,
+                      paymentTerms: created.paymentTerms || p.paymentTerms,
+                      supplierTaxId: created.taxId || p.supplierTaxId,
+                      currency: created.defaultCurrency || p.currency,
+                    }));
+                    setExtractionMeta((prev) =>
+                      prev
+                        ? {
+                            ...prev,
+                            supplierMatch: {
+                              matched: true,
+                              matchedBy: 'newly_created',
+                              confidence: 1,
+                              candidates: [],
+                            },
+                            validationIssues: (prev.validationIssues || []).filter(
+                              (i) => i.code !== 'supplier_unmatched',
+                            ),
+                          }
+                        : prev,
+                    );
+                    setShowQuickAddSupplier(false);
+                  }}
+                />
+              )}
             </div>
           )}
 
@@ -521,6 +865,9 @@ export function DocumentReviewModal({
             idPrefix="ext-line"
             requireProduct={docType === 'delivery_receipt'}
             showDescription
+            showMatchBadges={extractionMeta?.source === 'ocr_nlp'}
+            canQuickAddProduct={canCreateProduct}
+            onProductCreated={onProductCreated}
             quantityMin="0.01"
             quantityStep="any"
           />

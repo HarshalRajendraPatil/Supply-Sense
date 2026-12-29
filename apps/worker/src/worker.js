@@ -23,13 +23,14 @@ async function bootstrap() {
 
   // Import API DB/models/services after env loading so dotenv values are present
   process.env.SUPPLYSENSE_SERVICE = 'worker';
-  const [{ connectDatabase, disconnectDatabase }, models, { recordAuditLog }, { createNotification }, { getStorageAdapter, getStorageAdapterForDriver, closeStorageAdapters }, { generateRuleBasedRecommendations }, { recomputeSupplierMetrics }] =
+  const [{ connectDatabase, disconnectDatabase }, models, { recordAuditLog }, { createNotification }, { getStorageAdapter, getStorageAdapterForDriver, closeStorageAdapters }, { buildAiClientFromEnv }, { generateRuleBasedRecommendations }, { recomputeSupplierMetrics }] =
     await Promise.all([
       import('@supplysense/api/db'),
       import('@supplysense/api/models'),
       import('@supplysense/api/services/audit'),
       import('@supplysense/api/services/notification'),
       import('@supplysense/api/services/storage'),
+      import('@supplysense/api/services/aiClient'),
       import('@supplysense/api/services/procurement'),
       import('@supplysense/api/services/suppliers'),
     ]);
@@ -59,6 +60,12 @@ async function bootstrap() {
     'Email delivery service initialized',
   );
 
+  const aiClient = buildAiClientFromEnv(env, logger);
+  logger.info(
+    { aiOcrEnabled: aiClient.isEnabled(), aiServiceUrl: env.AI_SERVICE_URL || null },
+    'AI OCR client initialized',
+  );
+
   const registry = buildProcessorRegistry({
     models,
     services: {
@@ -68,6 +75,7 @@ async function bootstrap() {
     },
     storage: getStorageAdapter(),
     getStorageForDriver: getStorageAdapterForDriver,
+    aiClient,
     emailService,
     frontendOrigin: env.FRONTEND_ORIGIN,
     logger,

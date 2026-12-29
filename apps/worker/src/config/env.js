@@ -49,6 +49,16 @@ const workerEnvSchema = z.object({
   SMTP_USER: z.string().optional(),
   SMTP_PASS: z.string().optional(),
   LOG_LEVEL: z.enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent']).default('info'),
+  AI_SERVICE_URL: z.preprocess(
+    (v) => (typeof v === 'string' && v.trim() === '' ? undefined : v),
+    z.string().trim().url().optional(),
+  ),
+  AI_SERVICE_TOKEN: z.string().optional().default(''),
+  AI_OCR_ENABLED: z
+    .enum(['true', 'false'])
+    .optional()
+    .transform((v) => v === 'true'),
+  AI_OCR_TIMEOUT_MS: z.coerce.number().int().min(1000).max(300000).default(60000),
 });
 
 export function loadWorkerEnv(source = process.env) {
@@ -70,6 +80,7 @@ export function loadWorkerEnv(source = process.env) {
   }
   return Object.freeze({
     ...parsed.data,
+    aiOcrConfigured: Boolean(parsed.data.AI_OCR_ENABLED && parsed.data.AI_SERVICE_URL),
     isProduction: parsed.data.NODE_ENV === 'production',
     isTest: parsed.data.NODE_ENV === 'test',
   });

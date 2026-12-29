@@ -8,6 +8,7 @@ import { toPublicDoc } from '../../utils/serialize.js';
 import { findTenantEntityOrThrow } from '../../utils/tenantGuards.js';
 import {
   approveDocumentToInvoice,
+  autoFillDocumentFromOcr,
   completeDocumentUpload,
   initiateDocumentUpload,
   rejectDocumentReview,
@@ -176,8 +177,10 @@ export async function downloadDocument(req, res, next) {
     else res.destroy(err);
   });
 
+  const disposition =
+    req.query.inline === '1' || req.query.inline === 'true' ? 'inline' : 'attachment';
   res.setHeader('Content-Type', doc.mimeType);
-  res.setHeader('Content-Disposition', `attachment; filename="${safeFileName}"`);
+  res.setHeader('Content-Disposition', `${disposition}; filename="${safeFileName}"`);
   res.setHeader('X-Content-Type-Options', 'nosniff');
   stream.pipe(res);
 }
@@ -186,7 +189,7 @@ export async function getExtraction(req, res) {
   const doc = await findTenantEntityOrThrow(Document, req.tenant.organizationId, req.params.id, {
     label: 'Document',
     select:
-      'documentType originalFileName processingStatus isDuplicate extraction approvedInvoiceId approvedPurchaseOrderId approvedQuotationId approvedDeliveryId supplierId',
+      'documentType originalFileName mimeType fileSize fileHash processingStatus isDuplicate extraction ocr approvedInvoiceId approvedPurchaseOrderId approvedQuotationId approvedDeliveryId supplierId',
   });
   return res.json({ documentId: String(doc._id), ...doc });
 }
@@ -199,6 +202,16 @@ export async function patchExtraction(req, res) {
     payload: req.body,
   });
   return res.json({ document });
+}
+
+export async function autoFillExtraction(req, res) {
+  const result = await autoFillDocumentFromOcr({
+    organizationId: req.tenant.organizationId,
+    userId: req.user.id,
+    documentId: req.params.id,
+    correlationId: req.correlationId,
+  });
+  return res.json(result);
 }
 
 export async function approveDocument(req, res) {

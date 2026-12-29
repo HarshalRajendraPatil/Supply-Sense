@@ -18,6 +18,7 @@ export function buildProcessorRegistry({
   services,
   storage,
   getStorageForDriver = null,
+  aiClient = null,
   emailService = null,
   frontendOrigin = 'http://localhost:5173',
   logger = null,
@@ -27,8 +28,19 @@ export function buildProcessorRegistry({
   return Object.freeze({
     [QUEUES.DOCUMENT_PROCESSING]: createDocumentProcessor({
       Document: models.Document,
+      catalogModels: {
+        Supplier: models.Supplier,
+        Product: models.Product,
+        SupplierProduct: models.SupplierProduct,
+        PurchaseOrder: models.PurchaseOrder,
+        Warehouse: models.Warehouse,
+        Organization: models.Organization,
+      },
       storage,
       getStorageForDriver,
+      aiClient,
+      createNotification: services.createNotification,
+      logger,
     }),
     [QUEUES.PRODUCT_MATCHING]: aiPending.productMatching,
     [QUEUES.FORECASTING]: aiPending.forecasting,

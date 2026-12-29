@@ -96,3 +96,195 @@ export const approveDocumentSchema = z.object({
 export const rejectDocumentSchema = z.object({
   reason: z.string().trim().max(500).default(''),
 });
+
+// --- Phase C Chunk 1: Document OCR & Layout Extraction Contract ---
+
+export const OCR_PAGE_METHODS = Object.freeze([
+  'pymupdf_text',
+  'ocr',
+  'hybrid_text_plus_ocr',
+  'tabular_native',
+]);
+
+export const OCR_LAYOUT_REGION_TYPES = Object.freeze([
+  'header',
+  'parties',
+  'metadata',
+  'table',
+  'totals',
+  'notes_footer',
+  'unknown',
+]);
+
+export const ocrBoundingBoxSchema = z.object({
+  x0: z.number().min(0),
+  y0: z.number().min(0),
+  x1: z.number().min(0),
+  y1: z.number().min(0),
+  normX0: z.number().min(0).max(1),
+  normY0: z.number().min(0).max(1),
+  normX1: z.number().min(0).max(1),
+  normY1: z.number().min(0).max(1),
+});
+
+export const ocrLineSchema = z.object({
+  lineIndex: z.number().int().min(0),
+  page: z.number().int().min(1),
+  text: z.string(),
+  bbox: ocrBoundingBoxSchema,
+  confidence: z.number().min(0).max(1),
+  avgFontSize: z.number().min(0).nullable().optional(),
+  regionType: z.enum(OCR_LAYOUT_REGION_TYPES).default('unknown'),
+});
+
+export const ocrLayoutRegionSchema = z.object({
+  regionId: z.string(),
+  regionType: z.enum(OCR_LAYOUT_REGION_TYPES),
+  page: z.number().int().min(1),
+  bbox: ocrBoundingBoxSchema,
+  lineIndices: z.array(z.number().int().min(0)).default([]),
+  text: z.string(),
+  confidence: z.number().min(0).max(1),
+});
+
+export const ocrTableSchema = z.object({
+  tableId: z.string(),
+  page: z.number().int().min(1),
+  sheetName: z.string().nullable().optional(),
+  headers: z.array(z.string()).default([]),
+  rows: z.array(z.array(z.string())).default([]),
+  bbox: ocrBoundingBoxSchema.nullable().optional(),
+  confidence: z.number().min(0).max(1),
+  extractionMethod: z.enum([
+    'pymupdf_table_finder',
+    'geometry_column_clustering',
+    'tabular_native',
+  ]),
+});
+
+export const ocrKeyValuePairSchema = z.object({
+  key: z.string(),
+  value: z.string(),
+  page: z.number().int().min(1),
+  regionType: z.enum(OCR_LAYOUT_REGION_TYPES).default('metadata'),
+  bbox: ocrBoundingBoxSchema.nullable().optional(),
+  confidence: z.number().min(0).max(1),
+});
+
+export const ocrSecurityFlagSchema = z.object({
+  code: z.string(),
+  severity: z.enum(['info', 'warning']),
+  page: z.number().int().min(1).nullable().optional(),
+  message: z.string(),
+  excerpt: z.string().default(''),
+});
+
+export const ocrPageResultSchema = z.object({
+  page: z.number().int().min(1),
+  width: z.number().positive(),
+  height: z.number().positive(),
+  method: z.enum(OCR_PAGE_METHODS),
+  engineUsed: z.string(),
+  skewAngleDeg: z.number().default(0),
+  preprocessingApplied: z.array(z.string()).default([]),
+  imageCoverageRatio: z.number().min(0).max(1).default(0),
+  rawText: z.string(),
+  avgConfidence: z.number().min(0).max(1),
+  needsReview: z.boolean().default(false),
+  lines: z.array(ocrLineSchema).default([]),
+  regions: z.array(ocrLayoutRegionSchema).default([]),
+  tables: z.array(ocrTableSchema).default([]),
+  keyValuePairs: z.array(ocrKeyValuePairSchema).default([]),
+  processingMs: z.number().min(0),
+});
+
+/** Canonical camelCase OCR & layout extraction contract persisted on `Document.ocr`. */
+export const documentOcrResultSchema = z.object({
+  schemaVersion: z.string().default('1.0.0'),
+  fileName: z.string(),
+  mimeType: z.enum(ALLOWED_DOCUMENT_MIME_TYPES),
+  fileSizeBytes: z.number().int().positive(),
+  fileSha256: z.string().length(64),
+  pageCount: z.number().int().min(1),
+  engineSummary: z.record(z.string(), z.number().int().min(0)).default({}),
+  rawText: z.string(),
+  avgConfidence: z.number().min(0).max(1),
+  needsReview: z.boolean().default(false),
+  reviewReasons: z.array(z.string()).default([]),
+  untrustedContent: z.boolean().default(true),
+  securityFlags: z.array(ocrSecurityFlagSchema).default([]),
+  pages: z.array(ocrPageResultSchema).default([]),
+  tables: z.array(ocrTableSchema).default([]),
+  keyValuePairs: z.array(ocrKeyValuePairSchema).default([]),
+  totalProcessingMs: z.number().min(0),
+});
+
+// --- Phase C Chunk 2: Structured NLP Entity Extraction Contract ---
+
+export const extractionFieldMetaSchema = z.object({
+  confidence: z.number().min(0).max(1),
+  page: z.number().int().min(1).nullable().optional(),
+  validationStatus: z.enum(['valid', 'needs_review', 'invalid', 'missing']).default('valid'),
+  source: z
+    .enum(['kv_pair', 'table_summary', 'header_text', 'raw_text', 'derived', 'catalog_match'])
+    .default('kv_pair'),
+  evidence: z.string().default(''),
+  matchedBy: z.string().nullable().optional(),
+});
+
+export const extractedLineItemEntitySchema = z.object({
+  sku: z.string().default(''),
+  description: z.string().min(1),
+  quantity: z.number().positive(),
+  unit: z.string().default('unit'),
+  unitPriceMinor: z.number().int().min(0).default(0),
+  discountPercent: z.number().min(0).max(100).default(0),
+  taxPercent: z.number().min(0).max(100).default(0),
+  lineTotalMinor: z.number().int().min(0).nullable().optional(),
+  confidence: z.number().min(0).max(1),
+  page: z.number().int().min(1).default(1),
+  rawRow: z.string().default(''),
+});
+
+export const extractionValidationIssueSchema = z.object({
+  code: z.string(),
+  severity: z.enum(['info', 'warning']).default('warning'),
+  field: z.string().default(''),
+  message: z.string(),
+});
+
+/** Canonical camelCase contract for Python Chunk 2 NLP entity extraction. */
+export const documentEntityExtractionSchema = z.object({
+  schemaVersion: z.string().default('1.0.0'),
+  documentType: z.enum(DOCUMENT_TYPES).default('invoice'),
+  supplierName: z.string().default(''),
+  supplierCode: z.string().default(''),
+  supplierTaxId: z.string().default(''),
+  buyerTaxId: z.string().default(''),
+  warehouseName: z.string().default(''),
+  documentNumber: z.string().default(''),
+  documentDate: z.string().default(''),
+  dueDate: z.string().default(''),
+  promisedDeliveryDate: z.string().default(''),
+  validUntil: z.string().default(''),
+  leadTimeDays: z.number().int().min(0).max(365).nullable().optional(),
+  poReference: z.string().default(''),
+  paymentTerms: z.string().default(''),
+  currency: z.string().default(''),
+  subtotalMinor: z.number().int().min(0).nullable().optional(),
+  discountMinor: z.number().int().min(0).nullable().optional(),
+  taxMinor: z.number().int().min(0).nullable().optional(),
+  totalAmountMinor: z.number().int().min(0).nullable().optional(),
+  lineItems: z.array(extractedLineItemEntitySchema).default([]),
+  fieldMeta: z.record(z.string(), extractionFieldMetaSchema).default({}),
+  validationIssues: z.array(extractionValidationIssueSchema).default([]),
+  avgConfidence: z.number().min(0).max(1),
+  needsReview: z.boolean().default(false),
+  untrustedContent: z.boolean().default(true),
+  processingMs: z.number().min(0).default(0),
+});
+
+export const documentOcrAndExtractResponseSchema = z.object({
+  ocr: documentOcrResultSchema,
+  entities: documentEntityExtractionSchema,
+});

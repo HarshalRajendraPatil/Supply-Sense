@@ -1,7 +1,9 @@
-import { Plus, Trash2 } from 'lucide-react';
+import { useState } from 'react';
+import { PackagePlus, Plus, Trash2 } from 'lucide-react';
 import { calculateLineTotalMinor, fromMinorUnits, toMinorUnits } from '@supplysense/utils';
 import { formatCurrency } from '../utils/format.js';
 import { Button, Field, Input, Select } from './ui/index.js';
+import { QuickAddProductCard } from '../features/documents/QuickCreateCards.jsx';
 
 export function createEmptyLineItem(defaultTaxPercent = 18) {
   return {
@@ -36,6 +38,11 @@ export function hydrateLineItems(items = [], currency = 'INR', defaultTaxPercent
         : '',
     discountPercent: item.discountPercent ?? 0,
     taxPercent: item.taxPercent ?? defaultTaxPercent,
+    confidence: item.confidence ?? null,
+    extractedSku: item.extractedSku || '',
+    matchMethod: item.matchMethod || '',
+    matchConfidence: item.matchConfidence ?? null,
+    candidates: Array.isArray(item.candidates) ? item.candidates : [],
   }));
 }
 
@@ -71,6 +78,21 @@ export function buildLineItemsPayload(rows, products, currency) {
   });
 }
 
+function formatMatchLabel(matchMethod) {
+  const labels = {
+    sku: 'SKU match',
+    sku_fuzzy: 'SKU fuzzy',
+    sku_in_description: 'SKU in desc',
+    supplier_sku: 'Supplier SKU',
+    name_exact: 'Exact name',
+    supplier_name_exact: 'Supplier alias',
+    name_fuzzy: 'Desc match',
+    supplier_name_fuzzy: 'Alias match',
+    unmatched: 'Unmatched',
+  };
+  return labels[matchMethod] || '';
+}
+
 export function LineItemsEditor({
   rows,
   onChange,
@@ -82,7 +104,11 @@ export function LineItemsEditor({
   defaultTaxPercent = 18,
   quantityMin = '1',
   quantityStep = '1',
+  showMatchBadges = false,
+  canQuickAddProduct = false,
+  onProductCreated = null,
 }) {
+  const [quickAddRowIndex, setQuickAddRowIndex] = useState(null);
   function updateRow(index, patch) {
     onChange(rows.map((r, i) => (i === index ? { ...r, ...patch } : r)));
   }
@@ -93,6 +119,13 @@ export function LineItemsEditor({
     const nextPatch = {
       productId,
       unit: prod?.baseUnit || row.unit || 'unit',
+      ...(row.matchMethod
+        ? {
+            matchMethod: productId ? 'manual_override' : 'unmatched',
+            matchConfidence: null,
+            candidates: productId ? [] : row.candidates,
+          }
+        : {}),
     };
     if (!showDescription || !row.description) {
       nextPatch.description = prod?.canonicalName || '';
@@ -147,10 +180,44 @@ export function LineItemsEditor({
               className="rounded-lg border p-3 space-y-2.5"
               style={{ borderColor: 'var(--border-subtle)', background: 'var(--surface-sunken)' }}
             >
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-xs font-medium" style={{ color: 'var(--text-muted)' }}>
-                  Item #{index + 1}
-                </span>
+              <div className="flex items-center justify-between gap-2 flex-wrap">
+                <div className="flex items-center gap-2 flex-wrap">
+                  <span className="text-xs font-medium" style={{ color: 'var(--text-muted)' }}>
+                    Item #{index + 1}
+                  </span>
+                  {showMatchBadges && row.matchMethod && row.matchMethod !== 'manual_override' && (() => {
+                    const label = formatMatchLabel(row.matchMethod);
+                    if (!label) return null;
+                    const isMatched = row.matchMethod !== 'unmatched' && Boolean(row.productId);
+                    const isHigh = isMatched && Number(row.matchConfidence ?? 0) >= 0.78;
+                    const pct = isMatched && row.matchConfidence != null ? ` · ${Math.round(row.matchConfidence * 100)}%` : '';
+                    return (
+                      <span
+                        className="inline-flex items-center rounded-full px-2 py-0.5 text-[11px] font-medium border"
+                        style={{
+                          background: isHigh ? 'var(--success-bg)' : isMatched ? 'var(--warning-bg)' : 'var(--bg-subtle)',
+                          color: isHigh ? 'var(--success-text)' : isMatched ? 'var(--warning-text)' : 'var(--text-muted)',
+                          borderColor: isHigh ? 'var(--success-border)' : isMatched ? 'var(--warning-border)' : 'var(--border)',
+                        }}
+                      >
+                        {label}{pct}
+                        {!isMatched && row.extractedSku ? ` (${row.extractedSku})` : ''}
+                      </span>
+                    );
+                  })()}
+                  {showMatchBadges && row.matchMethod === 'manual_override' && (
+                    <span
+                      className="inline-flex items-center rounded-full px-2 py-0.5 text-[11px] font-medium border"
+                      style={{
+                        background: 'var(--info-bg)',
+                        color: 'var(--info-text)',
+                        borderColor: 'var(--info-border)',
+                      }}
+                    >
+                      Manually selected
+                    </span>
+                  )}
+                </div>
                 <div className="flex items-center gap-2">
                   <span className="font-mono-data text-xs font-semibold tabular-nums">
                     {formatCurrency(calc.lineTotalMinor, currency)}
@@ -206,6 +273,76 @@ export function LineItemsEditor({
                 }
                 return null;
               })()}
+
+              {/* "Did you mean?" candidate pills + inline Quick-Add Product action */}
+              {showMatchBadges && (!row.productId || (row.matchConfidence != null && row.matchConfidence < 0.78)) && (
+                <div className="space-y-2">
+                  {Array.isArray(row.candidates) && row.candidates.length > 0 && (
+                    <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                      <span style={{ color: 'var(--text-muted)' }}>Did you mean:</span>
+                      {row.candidates.map((cand) => (
+                        <button
+                          key={cand.id}
+                          type="button"
+                          onClick={() => {
+                            const prod = products.find((p) => p.id === cand.id);
+                            updateRow(index, {
+                              productId: cand.id,
+                              unit: prod?.baseUnit || row.unit || 'unit',
+                              matchMethod: 'manual_override',
+                              matchConfidence: null,
+                              candidates: [],
+                            });
+                          }}
+                          className="inline-flex items-center gap-1 rounded-full border px-2 py-0.5 cursor-pointer hover:opacity-85 transition-opacity"
+                          style={{
+                            borderColor: 'var(--brand)',
+                            background: 'var(--brand-soft)',
+                            color: 'var(--brand-soft-text)',
+                          }}
+                        >
+                          <span className="font-mono-data font-medium">{cand.sku}</span>
+                          <span>· {Math.round((cand.score || 0) * 100)}%</span>
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                  {!row.productId && canQuickAddProduct && quickAddRowIndex !== index && (
+                    <button
+                      type="button"
+                      onClick={() => setQuickAddRowIndex(index)}
+                      className="inline-flex items-center gap-1 text-xs font-medium cursor-pointer hover:underline"
+                      style={{ color: 'var(--brand)' }}
+                    >
+                      <PackagePlus className="h-3.5 w-3.5" aria-hidden="true" />
+                      Quick-Add Product{row.extractedSku ? ` (${row.extractedSku})` : ''}
+                    </button>
+                  )}
+                  {quickAddRowIndex === index && (
+                    <QuickAddProductCard
+                      index={index}
+                      initialSku={row.extractedSku || ''}
+                      initialName={row.description || ''}
+                      initialUnit={row.unit || 'unit'}
+                      initialCostMajor={row.unitPriceMajor}
+                      currency={currency}
+                      onCancel={() => setQuickAddRowIndex(null)}
+                      onCreated={(created) => {
+                        onProductCreated?.(created);
+                        updateRow(index, {
+                          productId: created.id,
+                          unit: created.baseUnit || row.unit || 'unit',
+                          matchMethod: 'manual_override',
+                          matchConfidence: null,
+                          candidates: [],
+                        });
+                        setQuickAddRowIndex(null);
+                      }}
+                    />
+                  )}
+                </div>
+              )}
+
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
                 <Field label="Quantity" htmlFor={`${idPrefix}-qty-${index}`} required>
                   <Input

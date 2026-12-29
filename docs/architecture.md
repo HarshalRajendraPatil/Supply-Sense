@@ -63,3 +63,14 @@ flowchart LR
 ## Caching & Real-Time SSE Streaming
 - **Redis Caching:** `packages/queue/src/cache.js` + `apps/api/src/services/cache.service.js` cache `/api/v1/dashboard/summary` per tenant (`ss:cache:org:<orgId>:dashboard:summary`, `45s` TTL, `X-Cache` header), failing open to MongoDB on errors and auto-invalidating via `invalidateDashboardOnWrite` middleware + worker completion hooks.
 - **SSE Live Jobs:** `GET /api/v1/jobs/stream` uses a single shared Redis Pub/Sub subscriber (`apps/api/src/services/jobStream.service.js`) subscribing lazily to `ss:events:jobs:org:<orgId>`. The frontend (`apiEventStream` in `apps/web/src/api/client.js`) streams via `fetch()` with Bearer JWT + silent refresh + exponential reconnect.
+
+## Phase C — Standalone Python AI/ML Modules (`ai-services/`, `datasets/`)
+Per the standalone-first strategy, Phase C models are built, benchmarked, and verified outside `apps/api` and `apps/worker` before wiring FastAPI + BullMQ HTTP calls:
+- **Python Environment:** `ai-services/` managed by `uv` pinned to **Python 3.12** (compatible across macOS Apple Silicon and Linux Docker) with optional extras (`data`, `ocr`, `tesseract`, `paddle` on Linux, `dev`).
+- **No Direct DB / Queue Access:** Python modules remain stateless/library-first; Express/Node retains sole ownership of MongoDB, tenant isolation, and BullMQ orchestration.
+- **Chunks 1 & 2 Complete & Connected:**
+  - `datasets/generator/`: deterministic multi-year synthetic procurement dataset & multi-layout sample document generator — see [docs/data-generation.md](./data-generation.md).
+  - **Chunk 1 (OCR & Layout):** `ai-services/app/document_ai/` + FastAPI (`POST /api/v1/document-ai/ocr`, `X-Service-Token`, auto-loads `rapidocr_en_ppocrv4_onnx` when installed under `ai-services/.models/rapidocr/`) — see [docs/ai-pipeline.md](./ai-pipeline.md).
+  - **Chunk 2 (Structured NLP + Auto-Fill + Gap Fixes):** `ai-services/app/document_ai/extraction/` + FastAPI (`POST /api/v1/document-ai/extract`, `POST /api/v1/document-ai/ocr-and-extract`) + Node tenant-scoped resolver (`apps/api/src/services/documentEntityResolver.service.js`, incl. candidate suggestions & `poMatch` diagnostics) + `POST /api/v1/documents/:id/extraction/auto-fill`.
+  - Wired end-to-end via `@supplysense/contracts`, `apps/api/src/services/aiClient.service.js`, `Document.ocr` (separate from `Document.extraction`), `apps/worker/src/processors/handlers/document.processor.js`, live SSE updates on `DocumentsPage.jsx`, and `DocumentReviewModal.jsx` + `QuickCreateCards.jsx` (inline RBAC-gated Quick-Add Supplier/Product, "Did you mean?" pills, Delivery Receipt Challan # input, override persistence, and `OcrResultsPanel.jsx`).
+- **Upcoming Chunks:** Product Matching (`all-MiniLM-L6-v2` embeddings) → Demand Forecasting (`XGBoost` quantiles) → Price Anomaly Detection (`IsolationForest`) → Supplier Delivery Risk → OR-Tools Optimization → Policy Simulation → LLM Explanations / RAG Assistant.

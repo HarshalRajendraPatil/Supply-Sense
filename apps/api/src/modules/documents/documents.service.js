@@ -5,15 +5,20 @@ import { withTransaction } from '../../database/connection.js';
 import {
   Document,
   Invoice,
+  Organization,
   OutboxEvent,
   ProcessingJob,
   Product,
   PurchaseOrder,
   Quotation,
   Supplier,
+  SupplierProduct,
   Warehouse,
 } from '../../database/models/index.js';
+import { buildAiClientFromEnv } from '../../services/aiClient.service.js';
 import { recordAuditLog } from '../../services/audit.service.js';
+import { resolveDocumentEntitiesFromCatalog } from '../../services/documentEntityResolver.service.js';
+import { emitJobEvent } from '../../services/jobStream.service.js';
 import { createNotification, queueAlertEmail } from '../../services/notification.service.js';
 import { isQueueConfigured } from '../../services/queue.service.js';
 import { getStorageAdapter, getStorageAdapterForDriver } from '../../services/storage/storageAdapter.js';
@@ -163,7 +168,7 @@ export async function completeDocumentUpload({ organizationId, userId, documentI
       'DOCUMENT_FINALIZED',
     );
   }
-  if (doc.processingStatus === 'awaiting_review' && doc.uploadCompletedAt) {
+  if (['queued', 'processing', 'awaiting_review'].includes(doc.processingStatus) && doc.uploadCompletedAt) {
     return { document: toPublicDoc(doc), duplicate: Boolean(doc.isDuplicate), alreadyCompleted: true };
   }
 
@@ -209,14 +214,16 @@ export async function completeDocumentUpload({ organizationId, userId, documentI
     _id: { $ne: doc._id },
   }).lean();
 
-  return withTransaction(async (session) => {
+  const shouldQueueOcr = isQueueConfigured() && Boolean(env.aiOcrConfigured);
+
+  const txResult = await withTransaction(async (session) => {
     doc.lastErrorCode = null;
     doc.fileSize = stat.size;
     doc.fileHash = stat.sha256;
     doc.uploadCompletedAt = new Date();
     doc.isDuplicate = Boolean(existingDuplicate);
     doc.duplicateOfDocumentId = existingDuplicate ? existingDuplicate._id : null;
-    doc.processingStatus = 'awaiting_review';
+    doc.processingStatus = shouldQueueOcr ? 'queued' : 'awaiting_review';
     await doc.save({ session });
 
     const [job] = await ProcessingJob.create(
@@ -228,15 +235,19 @@ export async function completeDocumentUpload({ organizationId, userId, documentI
           entityType: 'document',
           entityId: doc._id,
           bullmqQueue: 'document-processing',
-          status: 'awaiting_review',
+          status: shouldQueueOcr ? 'queued' : 'awaiting_review',
           idempotencyKey: `doc-ocr-${doc._id}`,
           correlationId,
-          progress: 100,
-          safeMessage: existingDuplicate
-            ? 'Duplicate file hash detected. Review manually before approving.'
-            : isQueueConfigured()
-              ? `File verified in ${storage.driverName === 's3' ? 'S3 object storage' : 'local storage'} and queued for BullMQ verification. Automated OCR/NLP runs once Phase C Python AI services are enabled; manual review/entry is ready now.`
-              : `File verified and stored in ${storage.driverName === 's3' ? 'S3 object storage' : 'local storage'}. Automated OCR/NLP runs once BullMQ + Python AI services are enabled; manual review/entry is ready now.`,
+          progress: shouldQueueOcr ? 0 : 100,
+          safeMessage: shouldQueueOcr
+            ? existingDuplicate
+              ? 'Duplicate file hash detected. Queued for Document OCR & layout extraction; review carefully before approving.'
+              : `File verified in ${storage.driverName === 's3' ? 'S3 object storage' : 'local storage'} and queued for Document OCR & layout extraction.`
+            : existingDuplicate
+              ? 'Duplicate file hash detected. Review manually before approving.'
+              : isQueueConfigured()
+                ? `File verified in ${storage.driverName === 's3' ? 'S3 object storage' : 'local storage'} and queued for BullMQ verification. Automated OCR/NLP runs once Phase C Python AI services are enabled; manual review/entry is ready now.`
+                : `File verified and stored in ${storage.driverName === 's3' ? 'S3 object storage' : 'local storage'}. Automated OCR/NLP runs once BullMQ + Python AI services are enabled; manual review/entry is ready now.`,
           requestedByUserId: userId,
         },
       ],
@@ -265,22 +276,24 @@ export async function completeDocumentUpload({ organizationId, userId, documentI
       { session },
     );
 
-    await createNotification(
-      {
-        organizationId,
-        type: 'document_review_needed',
-        severity: existingDuplicate ? 'warning' : 'info',
-        title: existingDuplicate
-          ? `Duplicate Document Flagged: ${doc.originalFileName}`
-          : `Document Ready for Review: ${doc.originalFileName}`,
-        message: existingDuplicate
-          ? 'A document with the identical SHA-256 hash already exists in your organization.'
-          : 'Uploaded safely. Open Documents to review or enter extracted fields.',
-        link: '/documents',
-        dedupeKey: `doc_review:${doc._id}`,
-      },
-      session,
-    );
+    if (!shouldQueueOcr) {
+      await createNotification(
+        {
+          organizationId,
+          type: 'document_review_needed',
+          severity: existingDuplicate ? 'warning' : 'info',
+          title: existingDuplicate
+            ? `Duplicate Document Flagged: ${doc.originalFileName}`
+            : `Document Ready for Review: ${doc.originalFileName}`,
+          message: existingDuplicate
+            ? 'A document with the identical SHA-256 hash already exists in your organization.'
+            : 'Uploaded safely. Open Documents to review or enter extracted fields.',
+          link: '/documents',
+          dedupeKey: `doc_review:${doc._id}`,
+        },
+        session,
+      );
+    }
 
     await recordAuditLog(
       {
@@ -289,7 +302,7 @@ export async function completeDocumentUpload({ organizationId, userId, documentI
         entityType: 'document',
         entityId: String(doc._id),
         action: 'document_upload_completed',
-        afterState: { fileHash: stat.sha256, isDuplicate: doc.isDuplicate },
+        afterState: { fileHash: stat.sha256, isDuplicate: doc.isDuplicate, ocrQueued: shouldQueueOcr },
         correlationId,
       },
       session,
@@ -297,6 +310,11 @@ export async function completeDocumentUpload({ organizationId, userId, documentI
 
     return { document: toPublicDoc(doc), job: toPublicDoc(job) };
   });
+
+  if (shouldQueueOcr) {
+    emitJobEvent(organizationId, txResult.job).catch(() => {});
+  }
+  return txResult;
 }
 
 export async function updateDocumentExtraction({ organizationId, userId, documentId, payload }) {
@@ -395,6 +413,91 @@ export async function updateDocumentExtraction({ organizationId, userId, documen
   });
 
   return toPublicDoc(doc);
+}
+
+/**
+ * Re-runs Chunk 2 structured NLP extraction + catalog resolution against stored `doc.ocr`
+ * (zero re-OCR required). Lets reviewers auto-fill older documents or reset manual edits.
+ */
+export async function autoFillDocumentFromOcr({
+  organizationId,
+  userId,
+  documentId,
+  correlationId = '',
+}) {
+  const doc = await findTenantEntityOrThrow(Document, organizationId, documentId, {
+    label: 'Document',
+    lean: false,
+  });
+  if (doc.processingStatus === 'completed') {
+    throw conflict('Approved documents cannot be re-extracted', 'ALREADY_APPROVED');
+  }
+  if (doc.processingStatus === 'rejected') {
+    throw conflict('Rejected documents cannot be re-extracted', 'DOCUMENT_REJECTED');
+  }
+  if (!doc.ocr || !['completed', 'needs_review'].includes(doc.ocr.status)) {
+    throw badRequest(
+      'Automated OCR data is not available for this document yet. Wait for OCR to complete or enter fields manually.',
+      'OCR_NOT_AVAILABLE',
+    );
+  }
+
+  const aiClient = buildAiClientFromEnv(env);
+  if (!aiClient.isEnabled()) {
+    throw badRequest('AI extraction service is not configured.', 'AI_NOT_CONFIGURED');
+  }
+
+  const ocrObj = doc.ocr.toObject ? doc.ocr.toObject() : doc.ocr;
+  const entities = await aiClient.extractDocumentEntities({
+    ocr: {
+      ...ocrObj,
+      fileName: doc.originalFileName,
+      mimeType: doc.mimeType,
+      fileSizeBytes: doc.fileSize,
+      fileSha256: doc.fileHash,
+    },
+    documentType: doc.documentType || 'invoice',
+    correlationId,
+  });
+
+  const org = await Organization.findById(organizationId).select('defaultCurrency').lean();
+  const resolved = await resolveDocumentEntitiesFromCatalog({
+    organizationId,
+    entities,
+    ocrRawText: ocrObj.rawText || '',
+    documentType: doc.documentType || 'invoice',
+    defaultCurrency: org?.defaultCurrency || 'INR',
+    models: { Supplier, Product, SupplierProduct, PurchaseOrder, Warehouse },
+  });
+
+  doc.extraction = resolved.extraction;
+  if (resolved.supplierId) {
+    doc.supplierId = resolved.supplierId;
+  }
+  if (['uploaded', 'queued', 'processing'].includes(doc.processingStatus)) {
+    doc.processingStatus = 'awaiting_review';
+  }
+  await doc.save();
+
+  await recordAuditLog({
+    organizationId,
+    userId,
+    entityType: 'document',
+    entityId: String(doc._id),
+    action: 'document_auto_filled_from_ocr',
+    afterState: resolved.stats,
+    correlationId,
+  });
+
+  const populated = await Document.findOne({ _id: doc._id, organizationId })
+    .populate('supplierId', 'name code')
+    .populate('uploadedByUserId', 'name email')
+    .lean();
+
+  return {
+    document: serializeDocument(populated || doc),
+    stats: resolved.stats,
+  };
 }
 
 async function applyExtractionPatchInSession({ doc, payload, organizationId, userId, session }) {
@@ -713,6 +816,16 @@ export async function approveDocumentToTarget({
         );
       }
 
+      const challanRef = (payload.invoiceNumber || doc.extraction?.invoiceNumber || '').trim();
+      const rawNotes = (payload.notes || doc.extraction?.notes || '').trim();
+      const deliveryNotes = challanRef
+        ? rawNotes.includes(challanRef)
+          ? rawNotes
+          : rawNotes
+            ? `Challan: ${challanRef} | ${rawNotes}`
+            : `Challan: ${challanRef} (from ${doc.originalFileName})`
+        : rawNotes || `From delivery receipt ${doc.originalFileName}`;
+
       const delResult = await recordDeliveryInSession(
         {
           organizationId,
@@ -723,7 +836,7 @@ export async function approveDocumentToTarget({
           deliveredItems,
           receiveIntoInventory: payload.receiveIntoInventory !== false,
           isCancelled: false,
-          notes: payload.notes || doc.extraction?.notes || `From delivery receipt ${doc.originalFileName}`,
+          notes: deliveryNotes,
         },
         session,
       );

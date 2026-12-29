@@ -36,6 +36,7 @@ router.get('/:id/status', requirePermission(PERMISSIONS.DOCUMENTS_READ), validat
 router.get('/:id/download', requirePermission(PERMISSIONS.DOCUMENTS_READ), validateObjectIdParam('id', 'document'), asyncHandler(documentsController.downloadDocument));
 router.get('/:id/extraction', requirePermission(PERMISSIONS.DOCUMENTS_READ), validateObjectIdParam('id', 'document'), asyncHandler(documentsController.getExtraction));
 router.patch('/:id/extraction', requirePermission(PERMISSIONS.DOCUMENTS_WRITE), validateObjectIdParam('id', 'document'), validate(updateExtractionSchema), asyncHandler(documentsController.patchExtraction));
+router.post('/:id/extraction/auto-fill', requirePermission(PERMISSIONS.DOCUMENTS_WRITE), validateObjectIdParam('id', 'document'), asyncHandler(documentsController.autoFillExtraction));
 router.post('/:id/approve', requirePermission(PERMISSIONS.DOCUMENTS_APPROVE), validateObjectIdParam('id', 'document'), validate(approveDocumentSchema), asyncHandler(documentsController.approveDocument));
 router.post('/:id/reject', requirePermission(PERMISSIONS.DOCUMENTS_APPROVE), validateObjectIdParam('id', 'document'), validate(rejectDocumentSchema), asyncHandler(documentsController.rejectDocument));
 
