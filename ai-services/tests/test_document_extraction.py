@@ -209,3 +209,106 @@ def test_total_mismatch_raises_validation_issue() -> None:
     codes = {i.code for i in entities.validation_issues}
     assert "total_mismatch" in codes
     assert entities.needs_review is True
+
+
+def test_audit_regression_parsers_kv_layout_and_header_discount() -> None:
+    from app.document_ai.extraction.parsers import extract_sku_from_cell, parse_currency
+    from app.document_ai.layout.kv_extractor import extract_key_value_pairs
+    from app.schemas.document_ocr import BoundingBox, OcrLine
+
+    # 1. "RS" inside English words must NOT trigger INR
+    assert parse_currency("BALL BEARINGS & SENSORS SUPPLIERS ORDERS", "USD") == "USD"
+    assert parse_currency("Total Rs. 1,250.00", "USD") == "INR"
+    assert parse_currency("Rs 900", "EUR") == "INR"
+    assert parse_currency("₹500", "USD") == "INR"
+
+    # 2. Hyphenated alpha-only description words must NOT become SKUs
+    assert extract_sku_from_cell("", "Non-Return Heavy-Duty Valve") == ""
+    assert extract_sku_from_cell("", "High-Pressure Valve VAL-102-A") == "VAL-102-A"
+
+    # 3. Short payment "Terms: Net 30" extracted while legal boilerplate ignored
+    bbox = BoundingBox(x0=0, y0=0, x1=100, y1=20, norm_x0=0, norm_y0=0, norm_x1=1, norm_y1=0.1)
+    kvs = extract_key_value_pairs(
+        [
+            OcrLine(line_index=0, page=1, text="Terms: Net 30", bbox=bbox, confidence=0.95, region_type="header"),
+            OcrLine(
+                line_index=1,
+                page=1,
+                text="Terms: Goods once sold will not be taken back",
+                bbox=bbox,
+                confidence=0.95,
+                region_type="notes_footer",
+            ),
+        ],
+        page=1,
+    )
+    assert len(kvs) == 1
+    assert kvs[0].key == "Terms"
+    assert kvs[0].value == "Net 30"
+
+    # 4. Supplier heading followed by "Supplier Code:" must NOT pick label as supplier_name
+    sup_ocr = DocumentOcrResult(
+        file_name="sup.pdf",
+        mime_type="application/pdf",
+        file_size_bytes=100,
+        file_sha256="c" * 64,
+        page_count=1,
+        raw_text="SUPPLIER\nSupplier Code: SUP-BEC",
+        avg_confidence=0.95,
+        pages=[
+            OcrPageResult(
+                page=1,
+                width=600,
+                height=800,
+                method="pymupdf_text",
+                engine_used="pymupdf",
+                raw_text="SUPPLIER\nSupplier Code: SUP-BEC",
+                avg_confidence=0.95,
+                lines=[
+                    OcrLine(line_index=0, page=1, text="SUPPLIER", bbox=bbox, confidence=0.95, region_type="header"),
+                    OcrLine(line_index=1, page=1, text="Supplier Code: SUP-BEC", bbox=bbox, confidence=0.95, region_type="header"),
+                ],
+                processing_ms=2,
+            )
+        ],
+        total_processing_ms=2,
+    )
+    sup_ent = extract_document_entities(sup_ocr, document_type="invoice")
+    assert sup_ent.supplier_name == ""
+
+    # 5. Header-level discount_minor avoids false total_mismatch
+    disc_ocr = DocumentOcrResult(
+        file_name="disc.pdf",
+        mime_type="application/pdf",
+        file_size_bytes=100,
+        file_sha256="d" * 64,
+        page_count=1,
+        raw_text="Invoice INV-D1 USD",
+        avg_confidence=0.95,
+        pages=[
+            OcrPageResult(
+                page=1, width=600, height=800, method="pymupdf_text", engine_used="pymupdf",
+                raw_text="", avg_confidence=0.95, processing_ms=2,
+            )
+        ],
+        key_value_pairs=[
+            KeyValuePair(key="Invoice No", value="INV-D1", page=1, confidence=0.95),
+            KeyValuePair(key="Invoice Date", value="2026-12-01", page=1, confidence=0.95),
+            KeyValuePair(key="Currency", value="USD", page=1, confidence=0.95),
+            KeyValuePair(key="Subtotal", value="USD 1,000.00", page=1, confidence=0.95),
+            KeyValuePair(key="Discount", value="USD 100.00", page=1, confidence=0.95),
+            KeyValuePair(key="Tax", value="USD 0.00", page=1, confidence=0.95),
+            KeyValuePair(key="Grand Total", value="USD 900.00", page=1, confidence=0.95),
+        ],
+        tables=[
+            ExtractedTable(
+                table_id="t1", page=1, headers=["SKU", "Qty", "Unit Price", "Tax %"],
+                rows=[["VAL-1", "10", "USD 100.00", "0%"]],
+                confidence=0.95, extraction_method="pymupdf_table_finder",
+            )
+        ],
+        total_processing_ms=2,
+    )
+    disc_ent = extract_document_entities(disc_ocr, document_type="invoice")
+    assert disc_ent.currency == "USD"
+    assert "total_mismatch" not in {i.code for i in disc_ent.validation_issues}

@@ -7,6 +7,8 @@ export { Warehouse } from './warehouse.model.js';
 export { Product } from './product.model.js';
 export { SupplierProduct } from './supplierProduct.model.js';
 export { ProductMatchCandidate } from './productMatchCandidate.model.js';
+export { ProductMatchFeedback } from './productMatchFeedback.model.js';
+export { ProductMatchModelState } from './productMatchModelState.model.js';
 export { Supplier } from './supplier.model.js';
 export { SupplierMetric } from './supplierMetric.model.js';
 export { InventoryBalance } from './inventoryBalance.model.js';

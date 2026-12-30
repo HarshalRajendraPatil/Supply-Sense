@@ -1,5 +1,6 @@
 import { QUEUES } from '@supplysense/queue';
 import { createDocumentProcessor } from './handlers/document.processor.js';
+import { createProductMatchingProcessor } from './handlers/productMatching.processor.js';
 import {
   createProcurementOptimizationProcessor,
   createSupplierRiskProcessor,
@@ -35,6 +36,9 @@ export function buildProcessorRegistry({
         PurchaseOrder: models.PurchaseOrder,
         Warehouse: models.Warehouse,
         Organization: models.Organization,
+        ProductMatchCandidate: models.ProductMatchCandidate || null,
+        ProductMatchFeedback: models.ProductMatchFeedback || null,
+        ProductMatchModelState: models.ProductMatchModelState || null,
       },
       storage,
       getStorageForDriver,
@@ -42,7 +46,12 @@ export function buildProcessorRegistry({
       createNotification: services.createNotification,
       logger,
     }),
-    [QUEUES.PRODUCT_MATCHING]: aiPending.productMatching,
+    [QUEUES.PRODUCT_MATCHING]: createProductMatchingProcessor({
+      Product: models.Product,
+      ProductMatchCandidate: models.ProductMatchCandidate || null,
+      aiClient,
+      logger,
+    }),
     [QUEUES.FORECASTING]: aiPending.forecasting,
     [QUEUES.PRICE_ANOMALY_DETECTION]: aiPending.priceAnomalyDetection,
     [QUEUES.SUPPLIER_RISK]: createSupplierRiskProcessor({

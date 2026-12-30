@@ -8,6 +8,7 @@ without PaddlePaddle ABI version conflicts.
 from __future__ import annotations
 
 import importlib.util
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -57,6 +58,7 @@ class RapidOcrBackend(OcrBackend):
         self._rec_model_path = rec_model_path
         self._rec_keys_path = rec_keys_path
         self._engine: Any = None
+        self._lock = threading.Lock()
         resolved_rec, resolved_keys = self._resolve_english_rec()
         if resolved_rec and resolved_keys:
             self.name = "rapidocr_en_ppocrv4_onnx"
@@ -73,18 +75,20 @@ class RapidOcrBackend(OcrBackend):
 
     def _get_engine(self) -> Any:
         if self._engine is None:
-            try:
-                from rapidocr_onnxruntime import RapidOCR
+            with self._lock:
+                if self._engine is None:
+                    try:
+                        from rapidocr_onnxruntime import RapidOCR
 
-                resolved_rec, resolved_keys = self._resolve_english_rec()
-                kwargs: dict[str, Any] = {"det_limit_side_len": self._det_limit_side_len}
-                if resolved_rec and resolved_keys:
-                    kwargs["rec_model_path"] = str(resolved_rec)
-                    kwargs["rec_keys_path"] = str(resolved_keys)
-                    self.name = "rapidocr_en_ppocrv4_onnx"
-                self._engine = RapidOCR(**kwargs)
-            except Exception as exc:
-                raise OcrBackendError(f"Failed to initialize RapidOCR: {exc}") from exc
+                        resolved_rec, resolved_keys = self._resolve_english_rec()
+                        kwargs: dict[str, Any] = {"det_limit_side_len": self._det_limit_side_len}
+                        if resolved_rec and resolved_keys:
+                            kwargs["rec_model_path"] = str(resolved_rec)
+                            kwargs["rec_keys_path"] = str(resolved_keys)
+                            self.name = "rapidocr_en_ppocrv4_onnx"
+                        self._engine = RapidOCR(**kwargs)
+                    except Exception as exc:
+                        raise OcrBackendError(f"Failed to initialize RapidOCR: {exc}") from exc
         return self._engine
 
     def run(self, image_rgb: np.ndarray) -> OcrEngineResult:

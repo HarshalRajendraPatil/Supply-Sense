@@ -19,9 +19,17 @@ class PreprocessedImage:
     steps_applied: list[str]
 
 
+# Explicit pixel ceiling to reject decompression-bomb images before allocating RGB buffers.
+MAX_IMAGE_PIXELS = 40_000_000
+
+
 def decode_image_bytes_to_rgb(raw_bytes: bytes) -> tuple[np.ndarray, bool]:
     """Decode PNG/JPEG bytes to RGB NumPy array while honoring EXIF orientation tags."""
     with Image.open(io.BytesIO(raw_bytes)) as img:
+        if img.width <= 0 or img.height <= 0 or (img.width * img.height) > MAX_IMAGE_PIXELS:
+            raise ValueError(
+                f"Image dimensions {img.width}x{img.height} exceed max safe pixel limit ({MAX_IMAGE_PIXELS})"
+            )
         exif = img.getexif()
         orientation = exif.get(274, 1) if exif else 1
         rotated = orientation != 1

@@ -11,7 +11,11 @@ _KV_PAIR_RE = re.compile(
     r"([A-Za-z][A-Za-z0-9 &/()#-]{1,34}?)\s*:\s*([^:\n]{1,80}?)(?=(?:\s{2,}|\s+[A-Za-z][A-Za-z0-9 &/()-]{1,28}\s*:|$))"
 )
 
-_IGNORED_KEYS = frozenset({"http", "https", "note", "notes", "notes & terms", "terms"})
+_IGNORED_KEYS = frozenset({"http", "https", "note", "notes", "notes & terms"})
+_PAYMENT_TERMS_VAL_RE = re.compile(
+    r"^(?:net\s*-?\s*\d+|due\s+on|cod\b|prepaid\b|advance\b|\d+\s*days?\b)",
+    re.IGNORECASE,
+)
 
 
 def extract_key_value_pairs(lines: list[OcrLine], *, page: int) -> list[KeyValuePair]:
@@ -30,7 +34,10 @@ def extract_key_value_pairs(lines: list[OcrLine], *, page: int) -> list[KeyValue
             raw_val = match.group(2).strip(" |-")
             if not raw_key or not raw_val:
                 continue
-            if raw_key.lower() in _IGNORED_KEYS:
+            low_key = raw_key.lower()
+            if low_key in _IGNORED_KEYS:
+                continue
+            if low_key == "terms" and not _PAYMENT_TERMS_VAL_RE.match(raw_val):
                 continue
             # Ignore clock times like "10:30" or bare numeric keys.
             if raw_key.isdigit():

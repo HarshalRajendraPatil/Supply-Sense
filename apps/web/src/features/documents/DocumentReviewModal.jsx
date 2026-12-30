@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { AlertTriangle, Check, ShieldAlert, Sparkles, UserPlus, XCircle } from 'lucide-react';
 import { CURRENCIES } from '@supplysense/contracts';
@@ -100,6 +100,12 @@ export function DocumentReviewModal({
     notes: '',
   });
   const [lineItems, setLineItems] = useState(() => hydrateLineItems([], defaultCurrency));
+  const userDirtyRef = useRef(false);
+
+  const updateLineItems = (next) => {
+    userDirtyRef.current = true;
+    setLineItems(next);
+  };
 
   const docType = doc?.documentType || 'invoice';
   const meta = TYPE_META[docType] || TYPE_META.invoice;
@@ -143,6 +149,7 @@ export function DocumentReviewModal({
 
   useEffect(() => {
     if (!doc) return;
+    userDirtyRef.current = false;
     setRejectMode(false);
     setRejectReason('');
     setReceiveIntoInventory(true);
@@ -167,7 +174,7 @@ export function DocumentReviewModal({
         if (!active) return;
         const nextOcr = res?.ocr || null;
         setOcrData(nextOcr);
-        if (res?.extraction && res.extraction.source === 'ocr_nlp') {
+        if (!userDirtyRef.current && res?.extraction && res.extraction.source === 'ocr_nlp') {
           applyExtractionToForm(res, res.extraction);
         }
       })
@@ -180,7 +187,7 @@ export function DocumentReviewModal({
     return () => {
       active = false;
     };
-  }, [doc?.id]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [doc?.id, doc?.processingStatus]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     if (!doc || isReadOnly || !form.purchaseOrderId || !['invoice', 'delivery_receipt'].includes(docType)) {
@@ -241,6 +248,7 @@ export function DocumentReviewModal({
   }, [docType, linkedPoDetail, lineItems, products, form.currency, form.supplierId]);
 
   const set = (key) => (e) => {
+    userDirtyRef.current = true;
     const val = e.target.value;
     setForm((prev) => {
       if (key === 'supplierId' && docType !== 'delivery_receipt') {
@@ -263,6 +271,7 @@ export function DocumentReviewModal({
 
   function prefillFromLinkedPo() {
     if (!linkedPoDetail) return;
+    userDirtyRef.current = true;
     setForm((prev) => ({
       ...prev,
       supplierId: linkedPoDetail.supplier?.id || prev.supplierId,
@@ -648,6 +657,7 @@ export function DocumentReviewModal({
                               key={cand.id}
                               type="button"
                               onClick={() => {
+                                userDirtyRef.current = true;
                                 setForm((p) => ({ ...p, supplierId: cand.id }));
                                 setExtractionMeta((prev) =>
                                   prev
@@ -702,6 +712,7 @@ export function DocumentReviewModal({
                   initialCurrency={form.currency || defaultCurrency}
                   onCancel={() => setShowQuickAddSupplier(false)}
                   onCreated={(created) => {
+                    userDirtyRef.current = true;
                     onSupplierCreated?.(created);
                     setForm((p) => ({
                       ...p,
@@ -851,7 +862,7 @@ export function DocumentReviewModal({
 
           <LineItemsEditor
             rows={lineItems}
-            onChange={setLineItems}
+            onChange={updateLineItems}
             products={
               docType === 'delivery_receipt' && linkedPoDetail
                 ? products.filter((p) =>

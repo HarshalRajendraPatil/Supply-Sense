@@ -116,6 +116,8 @@ const extractedLineSchema = new mongoose.Schema(
     extractedSku: { type: String, default: '' },
     matchMethod: { type: String, default: '' },
     matchConfidence: { type: Number, default: null, min: 0, max: 1 },
+    semanticSimilarity: { type: Number, default: null, min: 0, max: 1 },
+    conflictReason: { type: String, default: '' },
     candidates: { type: [mongoose.Schema.Types.Mixed], default: [] },
   },
   { _id: false },

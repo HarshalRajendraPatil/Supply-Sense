@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import csv
 import io
+import itertools
 import time
 
 from openpyxl import load_workbook
@@ -18,6 +19,10 @@ from app.schemas.document_ocr import (
     OcrToken,
     TableCell,
 )
+
+DEFAULT_MAX_ROWS = 5000
+DEFAULT_MAX_COLS = 64
+_KV_HEADER_ALIASES = frozenset({"field", "key", "label", "attribute", "metric", "name"})
 
 
 def _decode_csv_text(raw_bytes: bytes) -> str:
@@ -45,7 +50,8 @@ def _rows_to_page_result(
             method="tabular_native",
             engine_used="tabular_native",
             raw_text="",
-            avg_confidence=1.0,
+            avg_confidence=0.0,
+            needs_review=True,
             processing_ms=round(processing_ms, 2),
         )
 
@@ -61,7 +67,7 @@ def _rows_to_page_result(
     raw_lines: list[str] = []
     kv_pairs: list[KeyValuePair] = []
 
-    is_kv_sheet = n_cols == 2 and headers[0].strip().lower() in ("field", "key", "attribute", "name")
+    is_kv_sheet = n_cols == 2 and headers[0].strip().lower() in _KV_HEADER_ALIASES
 
     for r_i, row in enumerate(cleaned):
         y0 = r_i * row_h
@@ -152,18 +158,32 @@ def _rows_to_page_result(
     )
 
 
-def read_csv_document(raw_bytes: bytes) -> list[OcrPageResult]:
-    """Parse CSV bytes safely into a single canonical ``OcrPageResult``."""
+def read_csv_document(
+    raw_bytes: bytes,
+    *,
+    max_rows: int = DEFAULT_MAX_ROWS,
+    max_cols: int = DEFAULT_MAX_COLS,
+) -> list[OcrPageResult]:
+    """Parse CSV bytes safely with explicit row/column caps into a single ``OcrPageResult``."""
     t0 = time.perf_counter()
     text = _decode_csv_text(raw_bytes)
     reader = csv.reader(io.StringIO(text))
-    rows = [[str(cell).strip() for cell in row] for row in reader]
+    rows = [
+        [str(cell).strip() for cell in itertools.islice(row, max_cols)]
+        for row in itertools.islice(reader, max_rows)
+    ]
     ms = (time.perf_counter() - t0) * 1000.0
     return [_rows_to_page_result(rows, page_num=1, sheet_name="csv", processing_ms=ms)]
 
 
-def read_xlsx_document(raw_bytes: bytes, *, max_sheets: int = 20) -> list[OcrPageResult]:
-    """Parse XLSX bytes safely (``data_only=True``, ``read_only=True``) per worksheet."""
+def read_xlsx_document(
+    raw_bytes: bytes,
+    *,
+    max_sheets: int = 20,
+    max_rows: int = DEFAULT_MAX_ROWS,
+    max_cols: int = DEFAULT_MAX_COLS,
+) -> list[OcrPageResult]:
+    """Parse XLSX bytes safely (``data_only=True``, ``read_only=True``) with row/col caps."""
     wb = load_workbook(io.BytesIO(raw_bytes), read_only=True, data_only=True)
     pages: list[OcrPageResult] = []
     try:
@@ -171,8 +191,8 @@ def read_xlsx_document(raw_bytes: bytes, *, max_sheets: int = 20) -> list[OcrPag
             t0 = time.perf_counter()
             ws = wb[sheet_name]
             rows = [
-                ["" if cell is None else str(cell).strip() for cell in row]
-                for row in ws.iter_rows(values_only=True)
+                ["" if cell is None else str(cell).strip() for cell in itertools.islice(row, max_cols)]
+                for row in itertools.islice(ws.iter_rows(values_only=True), max_rows)
             ]
             ms = (time.perf_counter() - t0) * 1000.0
             pages.append(

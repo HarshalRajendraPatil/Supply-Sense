@@ -5,6 +5,7 @@ import { z } from 'zod';
 import {
   CURRENCIES,
   ENTITY_STATUSES,
+  MATCH_CLASSIFICATIONS,
   MATCH_DECISIONS,
   PRODUCT_UNITS,
 } from '../enums.js';
@@ -68,13 +69,111 @@ export const upsertSupplierProductSchema = z.object({
   isPreferred: z.boolean().default(false),
 });
 
-/** Payload for running deterministic text/attribute matching against the product catalog. */
+/** Payload for running hybrid semantic (`all-MiniLM-L6-v2`) + attribute matching against the catalog. */
 export const matchProductQuerySchema = z.object({
   description: z.string().trim().min(2).max(300),
+  sku: z.string().trim().max(80).optional(),
   brand: z.string().trim().max(100).optional(),
   modelNumber: z.string().trim().max(100).optional(),
   baseUnit: z.enum(PRODUCT_UNITS).optional(),
+  packQuantity: z.coerce.number().positive().optional(),
+  minScore: z.coerce.number().min(0).max(1).optional(),
   limit: z.coerce.number().int().min(1).max(20).default(5),
+});
+
+/** Payload for backfilling or refreshing catalog embeddings for the current organization. */
+export const backfillProductEmbeddingsSchema = z.object({
+  force: z.boolean().default(false),
+  sync: z.boolean().default(false),
+});
+
+/** Structured attribute evidence returned by Python Product Matching service. */
+export const productMatchAttributeEvidenceSchema = z.object({
+  skuMatch: z.boolean().default(false),
+  skuConflict: z.boolean().default(false),
+  modelMatch: z.boolean().default(false),
+  modelConflict: z.boolean().default(false),
+  brandMatch: z.boolean().default(false),
+  brandConflict: z.boolean().default(false),
+  unitMatch: z.boolean().default(false),
+  unitConflict: z.boolean().default(false),
+  specMatches: z.array(z.string()).default([]),
+  specConflicts: z.array(z.string()).default([]),
+  numericSpecConflicts: z.array(z.string()).default([]),
+  extractedModels: z.array(z.string()).default([]),
+  packQuantityDetected: z.number().nullable().default(null),
+});
+
+/** Single ranked candidate match validated from Python FastAPI. */
+export const productMatchCandidateResultSchema = z.object({
+  productId: z.string().min(1),
+  sku: z.string().default(''),
+  canonicalName: z.string().default(''),
+  semanticSimilarity: z.number().min(0).max(1).nullable().default(null),
+  tokenSimilarity: z.number().min(0).max(1),
+  attributeScore: z.number().min(-1).max(1),
+  compositeScore: z.number().min(0).max(1),
+  attributeMatchStatus: z.enum(['matched', 'partial', 'conflict', 'unknown']),
+  attributeEvidence: productMatchAttributeEvidenceSchema,
+  matchClassification: z.enum(MATCH_CLASSIFICATIONS),
+  modelProbability: z.number().min(0).max(1).nullable().default(null),
+  reasoning: z.string().default(''),
+});
+
+/** Payload for manually triggering per-organization reranker retraining. */
+export const retrainProductMatcherSchema = z.object({
+  includeSyntheticPrior: z.boolean().default(true),
+});
+
+/** Response contract for `POST /api/v1/product-matching/train`. */
+export const productMatchTrainResponseSchema = z.object({
+  modelType: z.string().min(1),
+  rerankerWeights: z.object({
+    featureNames: z.array(z.string()).min(1),
+    coef: z.array(z.number().finite()).min(1),
+    intercept: z.number().finite(),
+    scalerMean: z.array(z.number().finite()).default([]),
+    scalerScale: z.array(z.number().finite()).default([]),
+    version: z.number().int().min(1).default(1),
+    feedbackCount: z.number().int().min(0).default(0),
+  }),
+  feedbackCount: z.number().int().min(0),
+  positiveCount: z.number().int().min(0),
+  negativeCount: z.number().int().min(0),
+  baselineRowsUsed: z.number().int().min(0),
+  metrics: z.record(z.union([z.number(), z.string()])).default({}),
+  processingMs: z.number().min(0),
+});
+
+/** Response contract for `POST /api/v1/product-matching/embed`. */
+export const productMatchEmbedResponseSchema = z.object({
+  modelName: z.string().min(1),
+  embeddingDim: z.number().int().min(1),
+  embeddings: z.array(z.array(z.number().finite())),
+  processingMs: z.number().min(0),
+});
+
+/** Response contract for `POST /api/v1/product-matching/match`. */
+export const productMatchBatchResponseSchema = z.object({
+  matchingEngine: z.enum(['hybrid_minilm_v2_and_attributes', 'token_and_attributes_fallback']),
+  modelName: z.string().min(1),
+  embeddingDim: z.number().int().min(0),
+  results: z.array(
+    z.object({
+      queryId: z.string().nullable().default(null),
+      sourceDescription: z.string(),
+      candidates: z.array(productMatchCandidateResultSchema),
+    }),
+  ),
+  missingEmbeddings: z
+    .array(
+      z.object({
+        productId: z.string().min(1),
+        embedding: z.array(z.number().finite()),
+      }),
+    )
+    .default([]),
+  processingMs: z.number().min(0),
 });
 
 /** Human review decision for a stored match candidate (excludes `pending`). */

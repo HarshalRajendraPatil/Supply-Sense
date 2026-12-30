@@ -224,7 +224,10 @@ def _infer_supplier_name_from_layout(ocr: DocumentOcrResult) -> tuple[str, int |
             and i + 1 < len(lines)
         ):
             cand = _clean_party_candidate(_left_column_text(lines[i + 1]))
-            if len(cand) >= 3 and not any(tok in cand.lower() for tok in ("address", "plot ", "gstin")):
+            cand_low = cand.lower()
+            if len(cand) >= 3 and not any(
+                tok in cand_low for tok in ("address", "plot ", "gstin", *_STOP_PARTY_LABELS)
+            ):
                 return cand, page1.page, round(min(float(lines[i + 1].confidence), 0.85), 4)
 
     # 2. First line right after title ("TAX INVOICE <Supplier Name>" or next line)
@@ -295,11 +298,25 @@ def _compute_validation_issues(result: DocumentEntityExtraction) -> list[Extract
 
         if result.total_amount_minor is not None and result.total_amount_minor > 0:
             tol = max(100, round(result.total_amount_minor * 0.015))
+            header_discount = result.discount_minor or 0
             diff = abs(calc_total - result.total_amount_minor)
-            if diff > tol:
-                # Also accept grand total matching subtotal + tax when discount was line-level or separate
+            diff_after_header_discount = (
+                abs((calc_total - header_discount) - result.total_amount_minor)
+                if header_discount > 0
+                else diff
+            )
+            if diff > tol and diff_after_header_discount > tol:
+                # Also accept grand total matching subtotal (+ tax - optional header discount)
                 doc_sub_tax = (result.subtotal_minor or 0) + (result.tax_minor or 0)
-                if not (result.subtotal_minor and abs(doc_sub_tax - result.total_amount_minor) <= tol):
+                doc_sub_disc_tax = doc_sub_tax - header_discount
+                matches_header = bool(
+                    result.subtotal_minor
+                    and (
+                        abs(doc_sub_tax - result.total_amount_minor) <= tol
+                        or (header_discount > 0 and abs(doc_sub_disc_tax - result.total_amount_minor) <= tol)
+                    )
+                )
+                if not matches_header:
                     issues.append(
                         ExtractionValidationIssue(
                             code="total_mismatch",

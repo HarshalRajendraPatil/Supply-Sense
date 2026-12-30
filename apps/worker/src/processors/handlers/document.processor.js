@@ -161,6 +161,10 @@ export function createDocumentProcessor({
               documentType: doc.documentType || 'invoice',
               defaultCurrency: orgDoc?.defaultCurrency || 'INR',
               models: catalogModels || {},
+              aiClient,
+              sourceDocumentId: doc._id,
+              correlationId: data.correlationId || '',
+              logger,
             });
           } catch (resolveErr) {
             logger?.warn(

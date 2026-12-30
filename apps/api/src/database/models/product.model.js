@@ -22,8 +22,10 @@ const productSchema = new mongoose.Schema(
     defaultMaxStock: { type: Number, default: null, min: 0 },
     standardCostMinor: { type: Number, default: 0, min: 0 },
     currency: { type: String, enum: CURRENCIES, default: 'INR' },
-    /** Optional vector embedding populated later by Python sentence-transformers service */
+    /** Optional L2-normalized vector embedding populated by Python `all-MiniLM-L6-v2` service */
     embedding: { type: [Number], default: undefined, select: false },
+    embeddingModel: { type: String, default: null },
+    embeddingUpdatedAt: { type: Date, default: null },
     mergedIntoProductId: { type: mongoose.Schema.Types.ObjectId, ref: 'Product', default: null },
     status: { type: String, enum: ENTITY_STATUSES, default: 'active' },
   },

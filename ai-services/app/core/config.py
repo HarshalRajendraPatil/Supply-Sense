@@ -47,6 +47,12 @@ class AiServiceSettings(BaseSettings):
     ocr_rec_model_path: Path | None = None
     ocr_rec_keys_path: Path | None = None
 
+    # Product Matching (`all-MiniLM-L6-v2` embeddings)
+    matching_model_name: str = "sentence-transformers/all-MiniLM-L6-v2"
+    matching_device: str = "cpu"
+    matching_cache_size: int = Field(default=2048, ge=64, le=20000)
+    matching_warmup_on_startup: bool = False
+
     # Paths relative to repository root (auto-resolved when invoked from ai-services/)
     repo_root: Path = Field(
         default_factory=lambda: Path(__file__).resolve().parents[3],

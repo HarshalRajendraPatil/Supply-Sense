@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 from app.core.config import OcrEnginePreference
 from app.document_ai.ocr.base import OcrBackend, OcrBackendError
 from app.document_ai.ocr.paddle_backend import PaddleOcrBackend
@@ -9,10 +11,18 @@ from app.document_ai.ocr.rapid_backend import RapidOcrBackend
 from app.document_ai.ocr.tesseract_backend import TesseractOcrBackend
 
 
-def create_ocr_backend(preference: OcrEnginePreference = "auto") -> OcrBackend:
+def create_ocr_backend(
+    preference: OcrEnginePreference = "auto",
+    *,
+    rec_model_path: Path | None = None,
+    rec_keys_path: Path | None = None,
+) -> OcrBackend:
     """Instantiate the requested OCR backend or pick the strongest available engine."""
     candidates: dict[str, OcrBackend] = {
-        "rapidocr": RapidOcrBackend(),
+        "rapidocr": RapidOcrBackend(
+            rec_model_path=rec_model_path,
+            rec_keys_path=rec_keys_path,
+        ),
         "paddleocr": PaddleOcrBackend(),
         "tesseract": TesseractOcrBackend(),
     }

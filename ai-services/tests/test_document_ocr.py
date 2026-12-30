@@ -189,3 +189,60 @@ def test_blank_pdf_page_triggers_review_flag() -> None:
     res = pipeline.process_bytes(buf.getvalue(), file_name="blank.pdf")
     assert res.needs_review is True
     assert res.pages[0].method == "ocr"
+
+
+def test_audit_regression_tabular_caps_pixel_guard_and_empty_digital_pdf(monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.document_ai.ocr import preprocess as preprocess_mod
+    from app.document_ai.pdf.inspector import PdfPageInspection
+    from app.document_ai.tabular.reader import read_csv_document
+
+    # 1. Empty CSV returns avg_confidence=0.0 & needs_review=True
+    empty_pages = read_csv_document(b"\n\n")
+    assert empty_pages[0].avg_confidence == 0.0
+    assert empty_pages[0].needs_review is True
+
+    # 2. "Label,Value" CSV is recognized as KV sheet & caps rows/cols
+    kv_pages = read_csv_document(b"Label,Value,Extra\nInvoice No,INV-1,ignored\n")
+    assert len(kv_pages[0].tables[0].headers) == 3
+    kv2 = read_csv_document(b"Label,Value\nInvoice No,INV-1\n")
+    assert len(kv2[0].key_value_pairs) == 1
+    assert kv2[0].key_value_pairs[0].key == "Invoice No"
+
+    big_csv = "\n".join(f"SKU-{i},item-{i},col3" for i in range(20)).encode("utf-8")
+    capped = read_csv_document(big_csv, max_rows=5, max_cols=2)
+    assert len(capped[0].tables[0].rows) == 4  # 1 header + 4 data rows = 5 max_rows
+    assert len(capped[0].tables[0].headers) == 2
+
+    # 3. Decompression bomb pixel limit rejects oversized images cleanly
+    img = Image.new("RGB", (20, 20), (255, 255, 255))
+    buf = io.BytesIO()
+    img.save(buf, format="PNG")
+    monkeypatch.setattr(preprocess_mod, "MAX_IMAGE_PIXELS", 100)
+    with pytest.raises(ValueError, match="max safe pixel limit"):
+        preprocess_mod.decode_image_bytes_to_rgb(buf.getvalue())
+
+    # 4. Empty digital PDF page (no lines) also flags needs_review=True
+    pdf_doc = pymupdf.open()
+    pdf_doc.new_page(width=595, height=842)
+    pdf_buf = io.BytesIO()
+    pdf_doc.save(pdf_buf)
+    pdf_doc.close()
+
+    monkeypatch.setattr(
+        "app.document_ai.pipeline.inspect_pdf_pages",
+        lambda *_args, **_kwargs: [
+            PdfPageInspection(
+                page_number=1,
+                width_pt=595.0,
+                height_pt=842.0,
+                embedded_char_count=0,
+                image_coverage_ratio=0.0,
+                has_sufficient_text=False,
+                needs_ocr=False,
+            )
+        ],
+    )
+    res = DocumentOcrPipeline().process_bytes(pdf_buf.getvalue(), file_name="empty_digital.pdf")
+    assert res.pages[0].method == "pymupdf_text"
+    assert res.pages[0].needs_review is True
+    assert res.needs_review is True

@@ -10,10 +10,16 @@ const productMatchCandidateSchema = new mongoose.Schema(
       index: true,
     },
     sourceDescription: { type: String, required: true, trim: true, maxlength: 400 },
+    normalizedDescription: { type: String, default: '', trim: true, lowercase: true, maxlength: 400 },
     sourceDocumentId: { type: mongoose.Schema.Types.ObjectId, ref: 'Document', default: null },
     candidateProductId: { type: mongoose.Schema.Types.ObjectId, ref: 'Product', required: true },
     semanticSimilarity: { type: Number, default: null, min: 0, max: 1 },
     tokenSimilarity: { type: Number, default: 0, min: 0, max: 1 },
+    attributeScore: { type: Number, default: 0, min: -1, max: 1 },
+    compositeScore: { type: Number, default: 0, min: 0, max: 1 },
+    modelProbability: { type: Number, default: null, min: 0, max: 1 },
+    matchingEngine: { type: String, default: 'deterministic_token_and_attributes', maxlength: 80 },
+    reasoning: { type: String, default: '', maxlength: 500 },
     attributeMatchStatus: {
       type: String,
       enum: ['matched', 'partial', 'conflict', 'unknown'],
@@ -31,6 +37,7 @@ const productMatchCandidateSchema = new mongoose.Schema(
 );
 
 productMatchCandidateSchema.index({ organizationId: 1, decisionStatus: 1, createdAt: -1 });
+productMatchCandidateSchema.index({ organizationId: 1, normalizedDescription: 1, decisionStatus: 1 });
 
 export const ProductMatchCandidate = mongoose.model(
   'ProductMatchCandidate',

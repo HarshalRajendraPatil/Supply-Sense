@@ -72,14 +72,15 @@ _UNIT_ALIASES: dict[str, str] = {
 
 _CURRENCY_SYMBOL_MAP: tuple[tuple[str, str], ...] = (
     ("₹", "INR"),
-    ("RS.", "INR"),
-    ("RS", "INR"),
     ("S$", "SGD"),
     ("$", "USD"),
     ("€", "EUR"),
     ("£", "GBP"),
     ("¥", "JPY"),
 )
+# Word-boundary matcher so English words like "BEARINGS", "SUPPLIERS", or "ORDERS"
+# never falsely trigger INR currency detection via the substring "RS".
+_RS_CURRENCY_RE = re.compile(r"(?:^|[\s:(])RS\.?(?=\s*\d|\s|$)", re.IGNORECASE)
 
 _CURRENCY_CODE_RE = re.compile(r"\b(INR|AED|USD|EUR|GBP|SAR|SGD|JPY)\b", re.IGNORECASE)
 _CURRENCY_PREFIX_RE = re.compile(r"^\s*(INR|AED|USD|EUR|GBP|SAR|SGD|JPY)\s*", re.IGNORECASE)
@@ -153,6 +154,8 @@ def parse_currency(raw: str, fallback: str = "") -> str:
     for symbol, code in _CURRENCY_SYMBOL_MAP:
         if symbol in upper:
             return code
+    if _RS_CURRENCY_RE.search(text):
+        return "INR"
     return fallback
 
 
@@ -307,9 +310,12 @@ def extract_sku_from_cell(raw_sku: str, description: str = "") -> str:
             return cleaned
 
     if description:
-        m = _SKU_TOKEN_RE.search(description.upper())
-        if m:
-            return m.group(1).upper()
+        # Require at least one digit so hyphenated English words ("NON-RETURN",
+        # "HEAVY-DUTY", "HIGH-PRESSURE") are not misclassified as SKUs.
+        for m in _SKU_TOKEN_RE.finditer(description.upper()):
+            cand = m.group(1).upper()
+            if any(ch.isdigit() for ch in cand):
+                return cand
     return ""
 
 

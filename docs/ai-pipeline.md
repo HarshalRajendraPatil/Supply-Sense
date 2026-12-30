@@ -1,6 +1,6 @@
 # SupplySense Phase C — AI/ML Pipeline
 
-> **Status:** Chunk 1 (**Synthetic Data + Document OCR & Layout Extraction**) and Chunk 2 (**Structured NLP Entity Extraction + Tenant-Scoped Catalog/Supplier Auto-Fill**) are **fully built, tested, and integrated end-to-end**.
+> **Status:** Chunk 1 (**Synthetic Data + Document OCR & Layout Extraction**), Chunk 2 (**Structured NLP Entity Extraction + Tenant-Scoped Catalog/Supplier Auto-Fill**), and Chunk 3 (**Hybrid Semantic Product Matching with `all-MiniLM-L6-v2` + Sibling Cleanup & Active-Learning Reranker + Closed OCR/NLP Loop**) are **fully built, audited, hardened, tested, and integrated end-to-end**.
 
 ## 1. Architecture Principle
 
@@ -33,7 +33,7 @@ ai-services/
     ocr_benchmark.json        # Machine-readable benchmark output (64 docs)
     ocr_benchmark.md          # Markdown summary & ablation table
     ocr_inspector.html        # Interactive visual overlay inspector (Light/Dark, safe DOM rendering)
-  tests/                      # pytest suites (17 tests)
+  tests/                      # pytest suites (35 tests)
 ```
 
 ## 3. Document OCR & Layout Extraction Design
@@ -183,3 +183,146 @@ node e2e/document-ocr-e2e.mjs
 - **Delivery Receipt Challan / Reference # & PO Diagnostics:** dedicated `Challan / Reference #` input preserved into Delivery notes on approval; `poMatch` surfaces exact non-blocking reasons (`not_found`, `supplier_mismatch`, `ineligible_status`).
 - **English PP-OCRv4 Recognition Model (`rapidocr_en_ppocrv4_onnx`):** downloaded to gitignored `ai-services/.models/rapidocr/` (`en_PP-OCRv4_rec_infer.onnx` + `en_dict.txt`) with automatic fallback to bundled `ch_PP-OCRv4_rec_infer.onnx`; restored clean Latin spacing (`"Enclosure Cooling Fan 120mm 24V"`). Added trailing-label stripping in `clean_doc_number()` (`"DR-2024-S0004 Delivery Date2024-01-12"` → `"DR-2024-S0004"`).
 - **Verified Live Results:** Python `ruff` clean + **`pytest` 26/26 passed**; worker **11/11 passed**; web `lint`/`build` + **19/19 Vitest passed**; `e2e/document-full-flows-e2e.mjs` **24/24 passed** covering English OCR spacing, hybrid **Quotation** approval (`QTN-E2E-05330` → `Procurement → Quotations`), scanned **Delivery Receipt** approval (`DC-E2E-05330` linked to confirmed `PO-E2E-05330` → `Procurement → Deliveries`), brand-new **Supplier + SKU Invoice** inline creation & approval (`INV-NEW-05330` → `Procurement → Invoices`), and mobile dark mode. Screenshots saved in `e2e/artifacts/gap-fixes/`.
+
+
+---
+
+## Chunk 3: Hybrid Semantic Product Matching (`all-MiniLM-L6-v2`) — Completed & Live Verified
+
+### Architecture & Responsibility Split
+
+- **Python (`ai-services/app/product_matching/`, stateless & tenant-agnostic):**
+  - `text_builder.py` — Strips bracketed pack tags (`[Pk/10]`, `(Box/100)`), extracts `pack_quantity`, expands procurement shorthand (`16CH` → `16 channel`, `blk` → `black`, `SS304`, `HD`, `pcs`/`nos`), computes blended token Jaccard + containment + Dice bigram similarity, and builds deterministic text representations for catalog SKUs and incoming queries.
+  - `attributes.py` — Extracts explicit and **embedded** industrial model codes (`VO-ELC500STD`, `6205-2RS`, `PO-ELC737A`), normalizes unit aliases (`pieces`/`nos` ↔ `pcs`, `ltr`/`liter` ↔ `litre`), extracts critical numeric specs (`voltage`, `current`, `ip_rating`, `pipe_size`, `ply`, `channels`, `thread_m`, `dimension_mm`), and detects hard conflicts (`model_conflict`, `unit_conflict`, `numeric_spec_conflicts`) plus informational `brand_conflict` and `pack_quantity_detected`.
+  - `embedder.py` — Thread-safe lazy singleton around `sentence-transformers/all-MiniLM-L6-v2` (384-dim L2-normalized vectors, bounded SHA-256 LRU cache, `EmbedderUnavailableError` graceful failure path).
+  - `scoring.py` — Calibrated composite scorer (`0.58 * semantic + 0.42 * token + attribute_delta`, thresholds `high_confidence >= 0.78`, `possible_match >= 0.52`, `uncertain >= 0.34`). **Hard conflict veto** caps `composite_score <= 0.44` and classifies as `uncertain` (or `no_match`) so high-similarity mismatches (`230V` vs `24V`, `pcs` vs `roll`, conflicting model codes) never auto-link silently.
+  - `matcher.py` — `HybridProductMatcher` computes cosine similarity via fast dot product (`q_unit @ c_unit.T`), reuses precomputed catalog embeddings sent from MongoDB, optionally returns `missing_embeddings` for lazy backfill, and falls back to `token_and_attributes_fallback` whenever weights cannot be loaded.
+  - `api/v1/product_matching.py` — Private token-authenticated endpoints:
+    - `POST /api/v1/product-matching/embed` — Batch-encode up to 512 texts.
+    - `POST /api/v1/product-matching/match` — Batch-match up to 200 queries against up to 5,000 tenant catalog items.
+  - `evaluation/runner.py` — Benchmarks Token Jaccard vs Pure MiniLM Cosine vs Hybrid + Attribute Veto on 1,000 balanced pairs (`400 dev / 600 held-out test`) plus 250-SKU full-catalog Top-1/Top-3 retrieval. Reports written to `ai-services/eval_reports/product_matching_benchmark.{json,md}`.
+
+- **Node API, Worker & MongoDB (owns tenancy, persistence, RBAC, and approvals):**
+  - `packages/contracts/src/schemas/products.js` — Extended `matchProductQuerySchema` (`sku`, `packQuantity`, `minScore`) plus Zod contracts for `/embed` and `/match` responses (`productMatchEmbedResponseSchema`, `productMatchBatchResponseSchema`).
+  - `Product` model (`apps/api/src/database/models/product.model.js`) — Added `embeddingModel` and `embeddingUpdatedAt` alongside existing hidden `embedding: [Number]` (`select: false`).
+  - `ProductMatchCandidate` model (`apps/api/src/database/models/productMatchCandidate.model.js`) — Added `compositeScore`, `matchingEngine`, and `reasoning`.
+  - `Document` model (`apps/api/src/database/models/document.model.js`) — Added `semanticSimilarity` and `conflictReason` on `extraction.lineItems`.
+  - `apps/api/src/services/aiClient.service.js` — Added `isMatchingEnabled()`, `embedTexts()`, and `matchProducts()` with explicit `snake_case → camelCase` normalization, Zod validation, retry, and circuit breaker.
+  - `apps/api/src/services/productMatching.service.js` — Reusable service providing `syncProductEmbedding`, `backfillOrgEmbeddings`, `getOrgEmbeddingStats`, `matchQueriesHybrid`, and `matchQueriesDeterministicFallback` (preserving conflict vetoes even offline).
+  - `apps/api/src/modules/products/products.routes.js` & `products.service.js` — Upgraded `POST /api/v1/products/match`, added `embeddingStats` + `aiMatchingConfigured` to `GET /match/candidates`, added `POST /api/v1/products/embeddings/backfill` (`{ sync, force }`, supporting instant inline sync or BullMQ `QUEUES.PRODUCT_MATCHING` dispatch), and non-blocking embedding sync on `POST /products` & `PATCH /products/:id`.
+  - `apps/worker/src/processors/handlers/productMatching.processor.js` — Replaced `aiPending.productMatching` stub; executes `embedding_backfill` and `batch_match` jobs end-to-end.
+  - `apps/api/src/services/documentEntityResolver.service.js` — Runs Chunk 3 hybrid semantic matching + **hard-conflict guard across ALL non-SKU line items** (even when deterministic fuzzy overlap exceeds `0.78`, so `230V` vs `24V` is always blocked, unlinked, and flagged `semantic_conflict` with `"Did you mean?"` pills instead of silently auto-linking!).
+  - `apps/api/src/routes/v1.js` — Reports `aiMatching: "configured"` and `phase: "phase_c_chunk3_matching_ready"` on `GET /api/v1/health`.
+
+- **React UI (`apps/web`):**
+  - `ProductsPage.jsx` — Match Candidates tab shows engine badge (`all-MiniLM-L6-v2 Hybrid` / `Deterministic Fallback`), embedding coverage (`X/Y SKUs (Z%)`), **`Sync Embeddings`** button, 7 non-overlapping responsive columns (`Supplier Description`, `Candidate SKU`, `Sem / Tok`, `Score / Tier`, `Attributes` + evidence chips, `Decision`, `Review`), and inline **`Correct`** SKU picker (`decision: 'corrected'`).
+  - `MatchDescriptionModal.jsx` — Added optional `Unit`, `Vendor SKU`, and `Pack Qty` inputs with engine toast feedback.
+  - `LineItemsEditor.jsx` — Added `Semantic match` badge (`semantic_minilm`) and danger `Spec conflict` badge (`semantic_conflict`) displaying `row.conflictReason`.
+  - `index.css` — Fixed `.ss-table tbody th[scope="row"]` to `white-space: normal;` so wrapped text in column 1 never bleeds into column 2 across any `DataTable`.
+
+### Environment Variables
+
+| Service | Variable | Purpose |
+|---|---|---|
+| API & Worker | `AI_MATCHING_ENABLED` | Enables `all-MiniLM-L6-v2` matching calls (`true`/`false`; defaults to `AI_OCR_ENABLED` when unset). |
+| API & Worker | `AI_MATCHING_TIMEOUT_MS` | Timeout for `/embed` and `/match` requests (default `30000`). |
+| FastAPI (`ai-services/.env`) | `SUPPLYSENSE_AI_MATCHING_MODEL_NAME` | Defaults to `sentence-transformers/all-MiniLM-L6-v2`. |
+| FastAPI (`ai-services/.env`) | `SUPPLYSENSE_AI_MATCHING_DEVICE` | Defaults to `cpu`. |
+| FastAPI (`ai-services/.env`) | `SUPPLYSENSE_AI_MATCHING_CACHE_SIZE` | Bounded LRU text-embedding cache size (default `2048`). |
+| FastAPI (`ai-services/.env`) | `SUPPLYSENSE_AI_MATCHING_WARMUP_ON_STARTUP` | Preloads & warms model weights at FastAPI startup (`true` recommended locally). |
+
+> **First-time model download note:** On networks where HuggingFace Xet CAS stalls, run `HF_HUB_DISABLE_XET=1` once while downloading `sentence-transformers/all-MiniLM-L6-v2` (~90.9 MB) into `~/.cache/huggingface/hub/`. Subsequent startups load from local cache.
+
+### Benchmark Results (`ai-services/eval_reports/product_matching_benchmark.md`)
+
+Evaluated on `datasets/evaluation/product_matching_pairs.csv` (1,000 balanced pairs: `400 dev / 600 held-out test`) + 250-SKU catalog retrieval (`datasets/synthetic/products.csv`):
+
+| Model | Accuracy | Precision | Recall | F1 | ROC-AUC | PR-AUC |
+|---|---:|---:|---:|---:|---:|---:|
+| `baseline_token_jaccard` | 90.3% | 84.7% | 92.5% | **88.4%** | 0.9608 | 0.9410 |
+| `baseline_minilm_cosine_only` | 79.7% | 66.3% | 100.0% | **79.7%** | 0.8732 | 0.7401 |
+| `hybrid_minilm_and_attributes` | 100.0% | 100.0% | 100.0% | **100.0%** | 1.0000 | 1.0000 |
+| `hybrid_tuned_with_conflict_veto` | 100.0% | 100.0% | 100.0% | **100.0%** | 1.0000 | 1.0000 |
+
+- **Hard-Negative Model Conflict Accuracy:** Jaccard `66.7%`, MiniLM Cosine-Only **`0.0%`**, Hybrid + Attribute Veto **`100.0%`**.
+- **Hard-Negative Conflict Veto Recall:** **`100.0%`**.
+- **250-SKU Catalog Retrieval:** Top-1 **`100.0%`**, Top-3 **`100.0%`** (`64.06 ms`/query CPU average).
+- *Calibration caveat:* Because the benchmark pairs are synthetic, 100% represents an upper bound on clean/templated aliases; real noisy supplier catalogs will score lower and should be monitored & recalibrated using human **Confirm / Reject / Correct** feedback stored in `productMatchCandidates`.
+
+### Verified Live Test Results
+
+- Python `ruff check` clean + `pytest ai-services/tests` (**31/31 passed**, including 5 new product matching unit/API tests).
+- Worker unit tests `npm run test:worker` (**13/13 passed**, including `productMatching` processor & high-overlap `230V vs 24V` conflict override).
+- Web `npm run lint`, `npm run build`, and Vitest (**19/19 passed**).
+- Live Playwright E2E `e2e/product-matching-e2e.mjs` (**18/18 passed**, zero page errors, zero HTTP 5xx): verified `Sync Embeddings` (`13/13` = `100%`), paraphrase matching, `[Pk/10]` pack alias detection, voltage/unit/model conflict vetoes, `Confirm` / `Reject` / inline `Correct` decisions, live Document Upload → `Semantic match` + `Spec conflict` blocked auto-link, Light/Dark modes, and Mobile `390×844` layout. Screenshots saved in `e2e/artifacts/product-matching/`.
+
+---
+
+## Chunk 3 Enhancement: Sibling Row Auto-Cleanup, Active-Learning Retraining & Closed OCR/NLP Loop
+
+### What Was Added
+
+1. **Atomic Sibling Row Cleanup & Double-Review Guard (`products.service.js`, `productMatchingFeedback.service.js`):**
+   - Added `normalizedDescription` (indexed `{ organizationId: 1, normalizedDescription: 1, decisionStatus: 1 }`) on `ProductMatchCandidate`.
+   - `decideMatchCandidate()` runs inside a MongoDB transaction:
+     - Rejects re-reviewing any already-decided row with HTTP `409 MATCH_ALREADY_DECIDED`.
+     - Requires `candidateProductId` when `decision === 'corrected'`.
+     - Marks the selected row as `confirmed` / `corrected` / `rejected`.
+     - Deletes **all other `pending` sibling candidate rows** for the same organization and normalized description (plus legacy exact `sourceDescription` fallback). Returns `removedSiblings` so the UI toast confirms the cleanup count.
+
+2. **Persistent Tenant-Scoped Feedback Memory (`productMatchFeedback.model.js`, `productMatchModelState.model.js`):**
+   - `ProductMatchFeedback` stores unique `(organizationId, normalizedDescription, productId)` training labels (`1` for `confirmed`, `corrected`, `document_approved`; `0` for `rejected`, `rejected_by_correction`) along with the exact 10-feature numeric vector snapshot captured at review time.
+   - `ProductMatchModelState` stores each org's calibrated `LogisticRegression` weights (~31 floats: `coef`, `intercept`, `scalerMean`, `scalerScale`, `featureNames`, `version`, `metrics`) so Python stays **100% stateless and tenant-isolated**.
+
+3. **Stateless Supervised Reranker Training (`ai-services/app/product_matching/trainer.py`, `POST /api/v1/product-matching/train`, `POST /api/v1/products/match/retrain`):**
+   - Fits a weighted `StandardScaler + LogisticRegression` reranker over 10 features (`semantic_similarity`, `token_similarity`, `attribute_score`, `sku_match`, `model_match`, `model_conflict`, `brand_match`, `unit_match`, `unit_conflict`, `numeric_spec_conflict_count`).
+   - Caches the baseline synthetic 1,000-pair prior matrix in memory after first encode; weights human review decisions (`4.0×`) and approved document mappings (`2.5×`) higher than the synthetic prior (`1.0×`).
+   - Auto-retrains right after every `Confirm` / `Correct` / `Reject` decision and asynchronously after document approvals; also exposes an explicit **`Retrain Model`** button in **Products → Match Candidates**.
+   - **Safety invariant preserved:** Even when the trained reranker outputs high probability (e.g. `ML 86%`), hard conflicts (`model_conflict`, `unit_conflict`, `numeric_spec_conflicts`) remain capped at `composite_score <= 0.44` (`uncertain`) and never auto-link.
+
+4. **Verified OCR + NLP Extraction Integration (`documentEntityResolver.service.js`, `documents.service.js`, `document.processor.js`):**
+   - **Confirmed/Corrected aliases** immediately auto-link matching OCR/NLP line items with **`Learned match · 96%`** (`matchMethod: 'learned_feedback'`), still guarded by hard conflict vetoes.
+   - **Rejected `(desc, productId)` pairs** are suppressed (`feedback_rejected`, never auto-linked).
+   - **Trained per-org reranker weights** are passed into `matchQueriesHybrid` during both async upload processing (`document.processor.js`) and manual **`Re-run Auto-Fill`** (`documents.service.js`).
+   - **Unmatched / conflict OCR line items** are automatically upserted into `ProductMatchCandidate` (`sourceDocumentId` populated, shown with **`From Doc`** badge in **Products → Match Candidates**).
+   - **Document approvals** (Invoice, PO, Quotation, Delivery Receipt) silently write confirmed `(description -> productId)` labels (`document_approved`) to `ProductMatchFeedback` and queue a non-blocking retrain.
+
+### Verified Live Test Results
+
+- Python `ruff check` clean · `pytest ai-services/tests/test_product_matching.py` **6/6 passed** (including stateless reranker training, CV metrics, conflict-veto cap, and `/train` token auth).
+- Worker tests `npm run test:worker` **14/14 passed** (including sibling cleanup, `correct` dual-label feedback, and OCR/NLP `learned_feedback`).
+- Web `npm run lint`, `npm run build`, and Vitest **19/19 passed**.
+- Live Playwright E2E `e2e/product-matching-feedback-e2e.mjs` **16/16 passed** (zero page errors, zero HTTP 5xx): verified `Confirm` (`5 -> 1`), `Correct` (`3 -> 1`), `Reject` (`5 -> 1`), live `Feedback: 3 (+2/-1) · Model v3 · CV F1 100%`, explicit **`Retrain Model`**, API `409` double-review guard, uploaded invoice **`Learned match · 96%`** + **`Spec conflict`** block, and **`From Doc`** conflict row surfaced in **Match Candidates** with `ML 86%` still safely capped at `44% / Uncertain`. Screenshots in `e2e/artifacts/matching-feedback/`.
+
+---
+
+## Full-Pipeline Audit & Hardening (Pre-Chunk 4)
+
+A complete end-to-end audit across Python (`ai-services/`), Node (`apps/api`, `apps/worker`), and React (`apps/web`) fixed **17 bugs and hardening gaps** before moving on to Chunk 4:
+
+### Correctness & Safety Fixes
+1. **`parse_currency` false-positive `"RS"` substring (`ai-services/app/document_ai/extraction/parsers.py`):** Replaced `"RS" in upper` with boundary regex `_RS_CURRENCY_RE` so English words like `BEARINGS`, `SUPPLIERS`, `SENSORS`, and `ORDERS` never trigger `INR` on USD/EUR/GBP documents.
+2. **`extract_sku_from_cell` description fallback (`ai-services/app/document_ai/extraction/parsers.py`):** Now iterates `_SKU_TOKEN_RE` matches and requires at least one digit, preventing hyphenated English words (`NON-RETURN`, `HEAVY-DUTY`, `HIGH-PRESSURE`) from being misclassified as SKUs while still capturing real tokens later in the description (e.g. `VAL-102-A`).
+3. **Header-level `discount_minor` arithmetic check (`ai-services/app/document_ai/extraction/extractor.py`):** `_compute_validation_issues` now accounts for header-level `discount_minor` alongside `subtotal_minor` and `tax_minor`, avoiding false `total_mismatch` warnings on discounted invoices.
+4. **Supplier header fallback stop-labels (`ai-services/app/document_ai/extraction/extractor.py`):** `_infer_supplier_name_from_layout` now rejects `_STOP_PARTY_LABELS` (e.g. `Supplier Code:`, `Invoice No:`, `PO Number:`) appearing directly below a `SUPPLIER` heading.
+5. **Payment `"Terms: Net 30"` extraction (`ai-services/app/document_ai/layout/kv_extractor.py`):** Stopped unconditionally dropping `"terms"` keys; short payment terms (`Net 30`, `Due on`, `COD`, `Prepaid`, `Advance`, `N days`) are preserved while legal boilerplate paragraphs remain filtered out.
+6. **`product.specifications` included in numeric-spec conflict veto (`ai-services/app/product_matching/attributes.py`, `apps/api/src/services/productMatching.service.js`):** Structured catalog specs (e.g. `{"voltage": "24V", "ipRating": "IP68"}`) now participate in conflict detection in both Python and Node. Extracted reusable `evaluateProductAttributes()`.
+7. **Pre-match + `learned_feedback` safety guards (`apps/api/src/services/documentEntityResolver.service.js`):** Added reusable `getLineConflictNotes()` enforcing `status !== 'archived'` and hard model/unit/numeric-spec conflict vetoes on (a) fuzzy pre-matches before calling Python, (b) `learned_feedback` in the online branch even when a SKU falls outside `topK`, and (c) `learned_feedback` in the offline fallback branch.
+8. **`mergeCanonicalProducts` feedback & candidate consolidation (`apps/api/src/modules/products/products.service.js`):** Inside the merge transaction, `ProductMatchCandidate` (`candidateProductId`, `correctedProductId`, deduplicating pending pairs) and `ProductMatchFeedback` (merging unique `(org, normalizedDescription, productId)` keys keeping newer decisions and updating `sku`) now repoint cleanly to the surviving SKU instead of orphaning references to archived products.
+
+### Concurrency, Reliability, Security & UX Hardening
+9. **Non-blocking FastAPI event loop (`ai-services/app/api/v1/document_ai.py`, `product_matching.py`):** Offloaded CPU-bound OCR, extraction, embedding, matching, and training calls via `starlette.concurrency.run_in_threadpool`.
+10. **Thread-safe lazy OCR engine init (`ai-services/app/document_ai/ocr/rapid_backend.py`, `paddle_backend.py`):** Added double-checked `threading.Lock()` matching `SentenceTransformerEmbedder`.
+11. **Dead OCR recognizer config wired up (`ai-services/app/document_ai/ocr/factory.py`, `pipeline.py`, `main.py`):** Forwarded `ocr_rec_model_path` and `ocr_rec_keys_path` into `create_ocr_backend()`.
+12. **Image decompression-bomb pixel cap (`ai-services/app/document_ai/ocr/preprocess.py`):** Added `MAX_IMAGE_PIXELS = 40_000_000` check before `exif_transpose`/`convert`.
+13. **CSV/XLSX safety caps & empty-sheet confidence (`ai-services/app/document_ai/tabular/reader.py`):** Added `DEFAULT_MAX_ROWS = 5000` / `DEFAULT_MAX_COLS = 64` caps (`itertools.islice`), returned `avg_confidence=0.0` + `needs_review=True` on empty sheets, and aligned KV header aliases (`label`, `metric`).
+14. **Empty digital PDF `needs_review` parity (`ai-services/app/document_ai/pipeline.py`):** Flagged `(not lines) or (avg_conf < ...)` consistently for both digital and OCR pages.
+15. **Atomic reranker version bump (`apps/api/src/services/productMatchingFeedback.service.js`):** Replaced read-then-write version calculation with atomic `$inc: { version: 1 }`.
+16. **Capped auto-retrain timeout (`apps/api/src/services/aiClient.service.js`, `products.service.js`):** Added optional `timeoutMs` on `trainProductMatcher`, capping interactive `Confirm`/`Correct`/`Reject` auto-retrains at `8000 ms` while keeping full timeout for explicit `Retrain Model`.
+17. **Live `DocumentReviewModal` SSE refresh (`apps/web/src/features/documents/DocumentsPage.jsx`, `DocumentReviewModal.jsx`):** Keeps an open modal in sync when a `pending`/`queued`/`processing` document finishes OCR/NLP via SSE, guarded by `userDirtyRef` so manual reviewer edits are never overwritten.
+
+### Post-Audit Verification Results
+- Python: `ruff check` clean · `pytest ai-services/tests` **35/35 passed**.
+- Node Worker: `npm run test:worker` **15/15 passed**.
+- Web & Monorepo: `npm run lint` clean · `npm run build` clean · `npm run test:web` **19/19 passed**.
+- Live E2E: `e2e/product-matching-feedback-e2e.mjs` **16/16 passed** (zero page errors, zero HTTP 5xx, `pending=0` after Confirm/Correct/Reject, `Model v21`, `409` double-review guard, `Learned match` + `Spec conflict` + `From Doc`) against active FastAPI (`rapidocr_en_ppocrv4_onnx`, `all-MiniLM-L6-v2`) + API/Worker/Web + S3/MongoDB/Redis.

@@ -13,6 +13,8 @@
     "./services/storage": "./src/services/storage/storageAdapter.js",
     "./services/aiClient": "./src/services/aiClient.service.js",
     "./services/entityResolver": "./src/services/documentEntityResolver.service.js",
+    "./services/productMatching": "./src/services/productMatching.service.js",
+    "./services/productMatchingFeedback": "./src/services/productMatchingFeedback.service.js",
     "./services/procurement": "./src/modules/procurement/procurement.service.js",
     "./services/suppliers": "./src/modules/suppliers/suppliers.service.js"
   },

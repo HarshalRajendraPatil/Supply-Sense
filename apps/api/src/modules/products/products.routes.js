@@ -1,5 +1,6 @@
 import express from 'express';
 import {
+  backfillProductEmbeddingsSchema,
   confirmProductMatchSchema,
   createProductSchema,
   matchProductQuerySchema,
@@ -7,25 +8,45 @@ import {
   objectIdSchema,
   paginationQuerySchema,
   PERMISSIONS,
+  retrainProductMatcherSchema,
   updateProductSchema,
   upsertSupplierProductSchema,
 } from '@supplysense/contracts';
+import { OUTBOX_EVENT_TYPES, QUEUES } from '@supplysense/queue';
 import { escapeRegExp, normalizeSku, normalizeUnitPriceMinor } from '@supplysense/utils';
+import { env } from '../../config/env.js';
 import { withTransaction } from '../../database/connection.js';
 import {
   InventoryBalance,
+  OutboxEvent,
+  ProcessingJob,
   Product,
   ProductMatchCandidate,
+  ProductMatchFeedback,
+  ProductMatchModelState,
   SupplierProduct,
 } from '../../database/models/index.js';
 import { authenticate } from '../../middleware/auth.js';
 import { requirePermission } from '../../middleware/rbac.js';
 import { validate } from '../../middleware/validate.js';
+import { buildAiClientFromEnv } from '../../services/aiClient.service.js';
 import { recordAuditLog } from '../../services/audit.service.js';
+import { emitJobEvent } from '../../services/jobStream.service.js';
+import {
+  backfillOrgEmbeddings,
+  getOrgEmbeddingStats,
+  syncProductEmbedding,
+} from '../../services/productMatching.service.js';
+import {
+  getOrgTrainingStats,
+  retrainOrgRerankerModel,
+} from '../../services/productMatchingFeedback.service.js';
+import { isQueueConfigured } from '../../services/queue.service.js';
 import { badRequest, notFound } from '../../utils/AppError.js';
 import { asyncHandler } from '../../utils/asyncHandler.js';
 import { buildPaginatedResponse, resolveSort } from '../../utils/pagination.js';
 import {
+  decideMatchCandidate,
   ensureSupplierBelongsToOrg,
   findAndStoreMatchCandidates,
   mergeCanonicalProducts,
@@ -33,6 +54,17 @@ import {
 
 const router = express.Router();
 router.use(authenticate);
+
+const EMBEDDING_IDENTITY_FIELDS = [
+  'sku',
+  'canonicalName',
+  'category',
+  'brand',
+  'modelNumber',
+  'description',
+  'specifications',
+  'baseUnit',
+];
 
 router.get(
   '/',
@@ -87,20 +119,120 @@ router.get(
   asyncHandler(async (req, res) => {
     const filter = { organizationId: req.tenant.organizationId };
     if (req.query.decisionStatus) filter.decisionStatus = String(req.query.decisionStatus);
-    const items = await ProductMatchCandidate.find(filter)
-      .populate('candidateProductId', 'sku canonicalName brand modelNumber baseUnit')
-      .sort({ createdAt: -1 })
-      .limit(50)
-      .lean();
+    const [items, embeddingStats, trainingStats] = await Promise.all([
+      ProductMatchCandidate.find(filter)
+        .populate('candidateProductId', 'sku canonicalName brand modelNumber baseUnit')
+        .populate('correctedProductId', 'sku canonicalName')
+        .sort({ createdAt: -1, compositeScore: -1 })
+        .limit(80)
+        .lean(),
+      getOrgEmbeddingStats({ Product, organizationId: req.tenant.organizationId }),
+      getOrgTrainingStats({
+        ProductMatchFeedback,
+        ProductMatchModelState,
+        organizationId: req.tenant.organizationId,
+      }),
+    ]);
     return res.json({
+      aiMatchingConfigured: env.aiMatchingConfigured,
+      embeddingStats,
+      trainingStats,
       items: items.map((c) => ({
         ...c,
         id: String(c._id),
         candidateProduct: c.candidateProductId
           ? { ...c.candidateProductId, id: String(c.candidateProductId._id) }
           : null,
+        correctedProduct: c.correctedProductId
+          ? { ...c.correctedProductId, id: String(c.correctedProductId._id) }
+          : null,
       })),
     });
+  }),
+);
+
+router.post(
+  '/embeddings/backfill',
+  requirePermission(PERMISSIONS.PRODUCTS_MATCH),
+  validate(backfillProductEmbeddingsSchema),
+  asyncHandler(async (req, res) => {
+    const { force, sync } = req.body;
+    const organizationId = req.tenant.organizationId;
+
+    if (sync || !isQueueConfigured()) {
+      const aiClient = buildAiClientFromEnv(env);
+      const stats = await backfillOrgEmbeddings({
+        Product,
+        aiClient,
+        organizationId,
+        force,
+        correlationId: req.correlationId,
+      });
+      const embeddingStats = await getOrgEmbeddingStats({ Product, organizationId });
+      await recordAuditLog({
+        organizationId,
+        userId: req.user.id,
+        entityType: 'product_embeddings',
+        entityId: String(organizationId),
+        action: 'product_embeddings_synced',
+        afterState: { ...stats, force },
+        correlationId: req.correlationId,
+      });
+      return res.json({ mode: 'sync', stats, embeddingStats });
+    }
+
+    const idempotencyKey = `prod-embed-${organizationId}-${force ? 'force-' : ''}${Date.now()}`;
+    const tx = await withTransaction(async (session) => {
+      const [job] = await ProcessingJob.create(
+        [
+          {
+            organizationId,
+            jobType: 'product_matching',
+            stage: 'outbox_pending',
+            entityType: 'organization',
+            entityId: organizationId,
+            bullmqQueue: QUEUES.PRODUCT_MATCHING,
+            status: 'queued',
+            idempotencyKey,
+            correlationId: req.correlationId,
+            progress: 0,
+            safeMessage: force
+              ? 'Queued full SKU embedding rebuild (all-MiniLM-L6-v2).'
+              : 'Queued missing SKU embedding sync (all-MiniLM-L6-v2).',
+            requestedByUserId: req.user.id,
+          },
+        ],
+        { session },
+      );
+
+      await OutboxEvent.create(
+        [
+          {
+            organizationId,
+            eventType: OUTBOX_EVENT_TYPES.PRODUCT_MATCH_REQUESTED,
+            aggregateType: 'organization',
+            aggregateId: organizationId,
+            status: 'pending',
+            maxAttempts: env.OUTBOX_MAX_ATTEMPTS,
+            payload: {
+              processingJobId: String(job._id),
+              targetQueue: QUEUES.PRODUCT_MATCHING,
+              mode: 'embedding_backfill',
+              force,
+              idempotencyKey,
+              correlationId: req.correlationId,
+              requestedByUserId: String(req.user.id),
+            },
+          },
+        ],
+        { session },
+      );
+
+      return { job: { ...job.toObject(), id: String(job._id) } };
+    });
+
+    emitJobEvent(organizationId, tx.job).catch(() => {});
+    return res.status(202).json({ mode: 'queued', job: tx.job });
   }),
 );
 
@@ -109,15 +241,49 @@ router.post(
   requirePermission(PERMISSIONS.PRODUCTS_MATCH),
   validate(matchProductQuerySchema),
   asyncHandler(async (req, res) => {
-    const candidates = await findAndStoreMatchCandidates({
+    const aiClient = buildAiClientFromEnv(env);
+    const result = await findAndStoreMatchCandidates({
       organizationId: req.tenant.organizationId,
       ...req.body,
+      aiClient,
+      correlationId: req.correlationId,
     });
-    return res.json({
-      matchingEngine: 'deterministic_token_and_attributes',
-      note: 'Semantic embedding matching via Python sentence-transformers will be enabled in the AI phase.',
-      candidates,
+    return res.json(result);
+  }),
+);
+
+router.post(
+  '/match/retrain',
+  requirePermission(PERMISSIONS.PRODUCTS_MATCH),
+  validate(retrainProductMatcherSchema),
+  asyncHandler(async (req, res) => {
+    const aiClient = buildAiClientFromEnv(env);
+    const retraining = await retrainOrgRerankerModel({
+      ProductMatchFeedback,
+      ProductMatchModelState,
+      aiClient,
+      organizationId: req.tenant.organizationId,
+      trainedByUserId: req.user.id,
+      includeSyntheticPrior: req.body.includeSyntheticPrior,
+      correlationId: req.correlationId,
     });
+    const trainingStats = await getOrgTrainingStats({
+      ProductMatchFeedback,
+      ProductMatchModelState,
+      organizationId: req.tenant.organizationId,
+    });
+    if (retraining.trained) {
+      await recordAuditLog({
+        organizationId: req.tenant.organizationId,
+        userId: req.user.id,
+        entityType: 'product_match_model',
+        entityId: String(req.tenant.organizationId),
+        action: 'match_model_retrained',
+        afterState: retraining.model,
+        correlationId: req.correlationId,
+      });
+    }
+    return res.json({ retraining, trainingStats });
   }),
 );
 
@@ -127,42 +293,18 @@ router.post(
   validate(confirmProductMatchSchema),
   asyncHandler(async (req, res) => {
     if (!objectIdSchema.safeParse(req.params.id).success) throw badRequest('Invalid match ID');
-    const candidate = await ProductMatchCandidate.findOne({
-      _id: req.params.id,
-      organizationId: req.tenant.organizationId,
-    });
-    if (!candidate) throw notFound('Product match candidate not found');
-
-    if (req.body.candidateProductId) {
-      const target = await Product.findOne({
-        _id: req.body.candidateProductId,
-        organizationId: req.tenant.organizationId,
-      }).lean();
-      if (!target) throw notFound('Corrected product not found in organization');
-      candidate.correctedProductId = target._id;
-    }
-
-    candidate.decisionStatus = req.body.decision;
-    candidate.reviewedByUserId = req.user.id;
-    candidate.reviewedAt = new Date();
-    candidate.reviewReason = req.body.reviewReason || '';
-    await candidate.save();
-
-    await recordAuditLog({
+    const aiClient = buildAiClientFromEnv(env);
+    const result = await decideMatchCandidate({
       organizationId: req.tenant.organizationId,
       userId: req.user.id,
-      entityType: 'product_match',
-      entityId: String(candidate._id),
-      action: `match_${req.body.decision}`,
-      afterState: {
-        decision: req.body.decision,
-        sourceDescription: candidate.sourceDescription,
-        candidateProductId: String(candidate.candidateProductId),
-      },
+      matchId: req.params.id,
+      decision: req.body.decision,
+      candidateProductId: req.body.candidateProductId || null,
+      reviewReason: req.body.reviewReason || '',
+      aiClient,
       correlationId: req.correlationId,
     });
-
-    return res.json({ candidate: { ...candidate.toObject(), id: String(candidate._id) } });
+    return res.json(result);
   }),
 );
 
@@ -216,6 +358,17 @@ router.post(
       },
       correlationId: req.correlationId,
     });
+
+    // Opportunistically compute & cache embedding without blocking product creation
+    if (env.aiMatchingConfigured) {
+      const aiClient = buildAiClientFromEnv(env);
+      syncProductEmbedding({
+        Product,
+        aiClient,
+        product,
+        correlationId: req.correlationId,
+      }).catch(() => {});
+    }
 
     return res.status(201).json({ product: { ...product.toObject(), id: String(product._id) } });
   }),
@@ -305,6 +458,16 @@ router.patch(
       afterState: pickAuditFields(product),
       correlationId: req.correlationId,
     });
+
+    if (env.aiMatchingConfigured && EMBEDDING_IDENTITY_FIELDS.some((k) => updates[k] !== undefined)) {
+      const aiClient = buildAiClientFromEnv(env);
+      syncProductEmbedding({
+        Product,
+        aiClient,
+        product,
+        correlationId: req.correlationId,
+      }).catch(() => {});
+    }
 
     return res.json({ product: { ...product.toObject(), id: String(product._id) } });
   }),

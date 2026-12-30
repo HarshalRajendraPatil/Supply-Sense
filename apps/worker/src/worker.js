@@ -62,8 +62,12 @@ async function bootstrap() {
 
   const aiClient = buildAiClientFromEnv(env, logger);
   logger.info(
-    { aiOcrEnabled: aiClient.isEnabled(), aiServiceUrl: env.AI_SERVICE_URL || null },
-    'AI OCR client initialized',
+    {
+      aiOcrEnabled: aiClient.isEnabled(),
+      aiMatchingEnabled: aiClient.isMatchingEnabled(),
+      aiServiceUrl: env.AI_SERVICE_URL || null,
+    },
+    'AI client initialized (OCR + Product Matching)',
   );
 
   const registry = buildProcessorRegistry({

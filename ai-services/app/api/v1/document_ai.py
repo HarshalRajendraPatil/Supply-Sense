@@ -21,6 +21,7 @@ from fastapi import (
     status,
 )
 from pydantic import BaseModel
+from starlette.concurrency import run_in_threadpool
 
 from app.core.config import AiServiceSettings
 from app.core.logging import get_logger
@@ -127,7 +128,8 @@ async def extract_document_ocr(
     raw_bytes = b"".join(chunks)
 
     try:
-        result = pipeline.process_bytes(
+        result = await run_in_threadpool(
+            pipeline.process_bytes,
             raw_bytes,
             file_name=file_name,
             declared_mime=mime_hint,
@@ -180,7 +182,11 @@ async def extract_entities_endpoint(
 ) -> DocumentEntityExtraction:
     """Stateless Chunk 2 NLP extraction over an existing ``DocumentOcrResult`` (no re-OCR)."""
     correlation_id = getattr(request.state, "correlation_id", "")
-    entities = extract_document_entities(payload.ocr, document_type=payload.document_type)
+    entities = await run_in_threadpool(
+        extract_document_entities,
+        payload.ocr,
+        document_type=payload.document_type,
+    )
     logger.info(
         "Document entity extraction completed",
         extra={
@@ -219,5 +225,9 @@ async def ocr_and_extract_endpoint(
         file=file,
         declared_mime=declared_mime,
     )
-    entities = extract_document_entities(ocr, document_type=document_type)
+    entities = await run_in_threadpool(
+        extract_document_entities,
+        ocr,
+        document_type=document_type,
+    )
     return OcrAndExtractResponse(ocr=ocr, entities=entities)

@@ -42,6 +42,8 @@ export function hydrateLineItems(items = [], currency = 'INR', defaultTaxPercent
     extractedSku: item.extractedSku || '',
     matchMethod: item.matchMethod || '',
     matchConfidence: item.matchConfidence ?? null,
+    semanticSimilarity: item.semanticSimilarity ?? null,
+    conflictReason: item.conflictReason || '',
     candidates: Array.isArray(item.candidates) ? item.candidates : [],
   }));
 }
@@ -88,6 +90,10 @@ function formatMatchLabel(matchMethod) {
     supplier_name_exact: 'Supplier alias',
     name_fuzzy: 'Desc match',
     supplier_name_fuzzy: 'Alias match',
+    semantic_minilm: 'Semantic match',
+    learned_feedback: 'Learned match',
+    semantic_conflict: 'Spec conflict',
+    feedback_rejected: 'Rejected before',
     unmatched: 'Unmatched',
   };
   return labels[matchMethod] || '';
@@ -188,16 +194,36 @@ export function LineItemsEditor({
                   {showMatchBadges && row.matchMethod && row.matchMethod !== 'manual_override' && (() => {
                     const label = formatMatchLabel(row.matchMethod);
                     if (!label) return null;
-                    const isMatched = row.matchMethod !== 'unmatched' && Boolean(row.productId);
+                    const isConflict =
+                      row.matchMethod === 'semantic_conflict' || row.matchMethod === 'feedback_rejected';
+                    const isMatched = !isConflict && row.matchMethod !== 'unmatched' && Boolean(row.productId);
                     const isHigh = isMatched && Number(row.matchConfidence ?? 0) >= 0.78;
                     const pct = isMatched && row.matchConfidence != null ? ` · ${Math.round(row.matchConfidence * 100)}%` : '';
                     return (
                       <span
                         className="inline-flex items-center rounded-full px-2 py-0.5 text-[11px] font-medium border"
                         style={{
-                          background: isHigh ? 'var(--success-bg)' : isMatched ? 'var(--warning-bg)' : 'var(--bg-subtle)',
-                          color: isHigh ? 'var(--success-text)' : isMatched ? 'var(--warning-text)' : 'var(--text-muted)',
-                          borderColor: isHigh ? 'var(--success-border)' : isMatched ? 'var(--warning-border)' : 'var(--border)',
+                          background: isConflict
+                            ? 'var(--danger-bg)'
+                            : isHigh
+                              ? 'var(--success-bg)'
+                              : isMatched
+                                ? 'var(--warning-bg)'
+                                : 'var(--bg-subtle)',
+                          color: isConflict
+                            ? 'var(--danger-text)'
+                            : isHigh
+                              ? 'var(--success-text)'
+                              : isMatched
+                                ? 'var(--warning-text)'
+                                : 'var(--text-muted)',
+                          borderColor: isConflict
+                            ? 'var(--danger-border)'
+                            : isHigh
+                              ? 'var(--success-border)'
+                              : isMatched
+                                ? 'var(--warning-border)'
+                                : 'var(--border)',
                         }}
                       >
                         {label}{pct}
@@ -277,6 +303,11 @@ export function LineItemsEditor({
               {/* "Did you mean?" candidate pills + inline Quick-Add Product action */}
               {showMatchBadges && (!row.productId || (row.matchConfidence != null && row.matchConfidence < 0.78)) && (
                 <div className="space-y-2">
+                  {row.conflictReason && (
+                    <p className="text-[11px] font-medium m-0" style={{ color: 'var(--danger-text)' }}>
+                      {row.conflictReason}
+                    </p>
+                  )}
                   {Array.isArray(row.candidates) && row.candidates.length > 0 && (
                     <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
                       <span style={{ color: 'var(--text-muted)' }}>Did you mean:</span>

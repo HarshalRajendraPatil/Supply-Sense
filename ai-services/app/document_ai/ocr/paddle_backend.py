@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import importlib.util
+import threading
 from typing import Any
 
 import numpy as np
@@ -20,6 +21,7 @@ class PaddleOcrBackend(OcrBackend):
         self._lang = lang
         self._use_angle_cls = use_angle_cls
         self._engine: Any = None
+        self._lock = threading.Lock()
 
     def is_available(self) -> bool:
         return (
@@ -29,16 +31,18 @@ class PaddleOcrBackend(OcrBackend):
 
     def _get_engine(self) -> Any:
         if self._engine is None:
-            try:
-                from paddleocr import PaddleOCR
+            with self._lock:
+                if self._engine is None:
+                    try:
+                        from paddleocr import PaddleOCR
 
-                self._engine = PaddleOCR(
-                    use_angle_cls=self._use_angle_cls,
-                    lang=self._lang,
-                    show_log=False,
-                )
-            except Exception as exc:
-                raise OcrBackendError(f"Failed to initialize PaddleOCR: {exc}") from exc
+                        self._engine = PaddleOCR(
+                            use_angle_cls=self._use_angle_cls,
+                            lang=self._lang,
+                            show_log=False,
+                        )
+                    except Exception as exc:
+                        raise OcrBackendError(f"Failed to initialize PaddleOCR: {exc}") from exc
         return self._engine
 
     def run(self, image_rgb: np.ndarray) -> OcrEngineResult:

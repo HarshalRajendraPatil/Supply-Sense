@@ -38,22 +38,25 @@ export function createV1Router() {
     const pendingSubsystems = [
       ...(env.queueConfigured ? [] : ['bullmq_redis']),
       ...(env.STORAGE_DRIVER === 's3' ? [] : ['s3_minio_storage']),
-      ...(env.aiOcrConfigured ? [] : ['python_ai_services']),
+      ...(env.aiOcrConfigured || env.aiMatchingConfigured ? [] : ['python_ai_services']),
     ];
     return res.status(dbReady ? 200 : 503).json({
       status: dbReady ? 'ok' : 'degraded',
       service: 'supplysense-api',
-      phase: env.aiOcrConfigured
-        ? 'phase_c_document_ocr_ready'
-        : env.queueConfigured
-          ? 'phase_b_queue_ready'
-          : 'mern_foundation',
+      phase: env.aiMatchingConfigured && env.aiOcrConfigured
+        ? 'phase_c_chunk3_matching_ready'
+        : env.aiOcrConfigured
+          ? 'phase_c_document_ocr_ready'
+          : env.queueConfigured
+            ? 'phase_b_queue_ready'
+            : 'mern_foundation',
       database: dbReady ? 'connected' : 'disconnected',
       queue: env.queueConfigured ? 'configured' : 'not_configured',
       cache: env.queueConfigured && env.DASHBOARD_CACHE_TTL_SECONDS > 0 ? 'configured' : 'disabled',
       storage: env.STORAGE_DRIVER,
       storageConfigured: env.storageConfigured,
       aiOcr: env.aiOcrConfigured ? 'configured' : 'not_configured',
+      aiMatching: env.aiMatchingConfigured ? 'configured' : 'not_configured',
       email: resolveEmailDriver(env),
       pendingSubsystems,
       timestamp: new Date().toISOString(),

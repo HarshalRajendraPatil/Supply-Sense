@@ -59,6 +59,11 @@ const workerEnvSchema = z.object({
     .optional()
     .transform((v) => v === 'true'),
   AI_OCR_TIMEOUT_MS: z.coerce.number().int().min(1000).max(300000).default(60000),
+  AI_MATCHING_ENABLED: z
+    .enum(['true', 'false'])
+    .optional()
+    .transform((v) => (v === undefined ? undefined : v === 'true')),
+  AI_MATCHING_TIMEOUT_MS: z.coerce.number().int().min(1000).max(120000).default(30000),
 });
 
 export function loadWorkerEnv(source = process.env) {
@@ -81,6 +86,9 @@ export function loadWorkerEnv(source = process.env) {
   return Object.freeze({
     ...parsed.data,
     aiOcrConfigured: Boolean(parsed.data.AI_OCR_ENABLED && parsed.data.AI_SERVICE_URL),
+    aiMatchingConfigured: Boolean(
+      parsed.data.AI_SERVICE_URL && (parsed.data.AI_MATCHING_ENABLED ?? parsed.data.AI_OCR_ENABLED),
+    ),
     isProduction: parsed.data.NODE_ENV === 'production',
     isTest: parsed.data.NODE_ENV === 'test',
   });

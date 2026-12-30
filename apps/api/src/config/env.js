@@ -56,6 +56,11 @@ const envSchema = z.object({
     .optional()
     .transform((v) => v === 'true'),
   AI_OCR_TIMEOUT_MS: z.coerce.number().int().min(1000).max(300000).default(60000),
+  AI_MATCHING_ENABLED: z
+    .enum(['true', 'false'])
+    .optional()
+    .transform((v) => (v === undefined ? undefined : v === 'true')),
+  AI_MATCHING_TIMEOUT_MS: z.coerce.number().int().min(1000).max(120000).default(30000),
 });
 
 const parsed = envSchema.safeParse(process.env);
@@ -96,6 +101,7 @@ export const env = Object.freeze({
   isTest: data.NODE_ENV === 'test',
   queueConfigured: Boolean(data.REDIS_URL),
   aiOcrConfigured: Boolean(data.AI_OCR_ENABLED && data.AI_SERVICE_URL),
+  aiMatchingConfigured: Boolean(data.AI_SERVICE_URL && (data.AI_MATCHING_ENABLED ?? data.AI_OCR_ENABLED)),
   storageConfigured:
     data.STORAGE_DRIVER === 'local' ||
     Boolean(data.S3_BUCKET && data.S3_ACCESS_KEY_ID && data.S3_SECRET_ACCESS_KEY),

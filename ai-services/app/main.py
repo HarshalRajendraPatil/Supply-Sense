@@ -17,10 +17,12 @@ from fastapi.responses import JSONResponse
 
 from app import __version__
 from app.api.v1.document_ai import router as document_ai_router
+from app.api.v1.product_matching import router as product_matching_router
 from app.core.config import AiServiceSettings, get_settings
 from app.core.logging import configure_logging, get_logger
 from app.document_ai.ocr.factory import create_ocr_backend
 from app.document_ai.pipeline import DocumentOcrPipeline
+from app.product_matching.matcher import HybridProductMatcher
 
 logger = get_logger(__name__)
 
@@ -29,6 +31,7 @@ def create_app(
     settings: AiServiceSettings | None = None,
     *,
     ocr_pipeline: DocumentOcrPipeline | None = None,
+    product_matcher: HybridProductMatcher | None = None,
 ) -> FastAPI:
     """Create a configured FastAPI instance suitable for production or TestClient tests."""
     resolved_settings = settings or get_settings()
@@ -46,7 +49,11 @@ def create_app(
             backend_name = "unavailable"
             ready = False
             try:
-                backend = create_ocr_backend(resolved_settings.ocr_engine)
+                backend = create_ocr_backend(
+                    resolved_settings.ocr_engine,
+                    rec_model_path=resolved_settings.ocr_rec_model_path,
+                    rec_keys_path=resolved_settings.ocr_rec_keys_path,
+                )
                 backend_name = backend.name
                 pipeline = DocumentOcrPipeline(settings=resolved_settings, ocr_backend=backend)
                 if resolved_settings.warmup_on_startup:
@@ -60,11 +67,29 @@ def create_app(
             app.state.ocr_engine_name = backend_name
             app.state.ready = ready
 
+        if product_matcher is not None:
+            app.state.product_matcher = product_matcher
+        else:
+            matcher = HybridProductMatcher(model_name=resolved_settings.matching_model_name)
+            matcher.embedder._device = resolved_settings.matching_device
+            matcher.embedder._cache_size = resolved_settings.matching_cache_size
+            if resolved_settings.matching_warmup_on_startup:
+                try:
+                    matcher.embedder.warmup()
+                except Exception as exc:
+                    logger.warning(
+                        "Product matching model warmup failed; falling back gracefully",
+                        extra={"error": str(exc)},
+                    )
+            app.state.product_matcher = matcher
+
         logger.info(
             "SupplySense AI Document service ready",
             extra={
                 "version": __version__,
                 "ocr_engine": app.state.ocr_engine_name,
+                "matching_model": app.state.product_matcher.embedder.model_name,
+                "matching_loaded": app.state.product_matcher.embedder.is_loaded,
                 "ready": app.state.ready,
                 "token_auth_enabled": bool(resolved_settings.service_token.strip()),
             },
@@ -72,7 +97,7 @@ def create_app(
         yield
 
     app = FastAPI(
-        title="SupplySense Private AI Service — Document OCR & Layout",
+        title="SupplySense Private AI Service — Document OCR & Product Matching",
         version=__version__,
         docs_url="/docs" if resolved_settings.env != "production" else None,
         redoc_url=None,
@@ -82,6 +107,9 @@ def create_app(
     app.state.settings = resolved_settings
     app.state.ocr_pipeline = ocr_pipeline or DocumentOcrPipeline(settings=resolved_settings)
     app.state.ocr_engine_name = "initializing"
+    app.state.product_matcher = product_matcher or HybridProductMatcher(
+        model_name=resolved_settings.matching_model_name
+    )
     app.state.ready = False
 
     @app.middleware("http")
@@ -126,10 +154,13 @@ def create_app(
     @app.get("/ready", tags=["system"])
     async def ready(request: Request) -> JSONResponse:
         is_ready = bool(getattr(request.app.state, "ready", False))
+        matcher = getattr(request.app.state, "product_matcher", None)
         payload = {
             "ready": is_ready,
             "service": "supplysense-ai-document",
             "ocr_engine": getattr(request.app.state, "ocr_engine_name", "unknown"),
+            "matching_model": matcher.embedder.model_name if matcher else "unavailable",
+            "matching_loaded": bool(matcher and matcher.embedder.is_loaded),
             "auth_enabled": bool(request.app.state.settings.service_token.strip()),
         }
         return JSONResponse(
@@ -138,6 +169,7 @@ def create_app(
         )
 
     app.include_router(document_ai_router, prefix="/api/v1")
+    app.include_router(product_matching_router, prefix="/api/v1")
     return app
 
 

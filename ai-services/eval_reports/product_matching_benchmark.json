@@ -1,0 +1,88 @@
+{
+  "model_name": "sentence-transformers/all-MiniLM-L6-v2",
+  "embedding_dim": 384,
+  "dataset_pairs": 1000,
+  "dev_split": 400,
+  "held_out_test_split": 600,
+  "pair_encode_ms": 8541.2,
+  "conflict_veto_recall": 1.0,
+  "models": {
+    "baseline_token_jaccard": {
+      "threshold": 0.56,
+      "accuracy": 0.9033,
+      "precision": 0.8473,
+      "recall": 0.925,
+      "f1": 0.8845,
+      "roc_auc": 0.9608,
+      "pr_auc": 0.941
+    },
+    "baseline_minilm_cosine_only": {
+      "threshold": 0.73,
+      "accuracy": 0.7967,
+      "precision": 0.663,
+      "recall": 1.0,
+      "f1": 0.7973,
+      "roc_auc": 0.8732,
+      "pr_auc": 0.7401
+    },
+    "hybrid_minilm_and_attributes": {
+      "threshold": 0.52,
+      "dev_tuned_threshold": 0.44,
+      "accuracy": 1.0,
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0,
+      "roc_auc": 1.0,
+      "pr_auc": 1.0
+    },
+    "hybrid_tuned_with_conflict_veto": {
+      "threshold": 0.44,
+      "accuracy": 1.0,
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0,
+      "roc_auc": 1.0,
+      "pr_auc": 1.0
+    }
+  },
+  "by_pair_type": {
+    "hard_negative_model_conflict": {
+      "count": 120,
+      "jaccard_acc": 0.6667,
+      "minilm_only_acc": 0.0,
+      "hybrid_acc": 1.0
+    },
+    "hard_negative_unit_conflict": {
+      "count": 120,
+      "jaccard_acc": 1.0,
+      "minilm_only_acc": 0.9833,
+      "hybrid_acc": 1.0
+    },
+    "no_match_unrelated": {
+      "count": 120,
+      "jaccard_acc": 1.0,
+      "minilm_only_acc": 1.0,
+      "hybrid_acc": 1.0
+    },
+    "positive_pack_alias": {
+      "count": 120,
+      "jaccard_acc": 0.9167,
+      "minilm_only_acc": 1.0,
+      "hybrid_acc": 1.0
+    },
+    "positive_paraphrase": {
+      "count": 120,
+      "jaccard_acc": 0.9333,
+      "minilm_only_acc": 1.0,
+      "hybrid_acc": 1.0
+    }
+  },
+  "catalog_retrieval": {
+    "positive_test_queries": 240,
+    "catalog_size": 250,
+    "top1_accuracy": 1.0,
+    "top3_recall": 1.0,
+    "batch_match_ms": 15375.2,
+    "avg_ms_per_query": 64.06
+  }
+}

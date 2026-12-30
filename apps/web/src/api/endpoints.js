@@ -58,6 +58,10 @@ export const productsApi = {
   listMatchCandidates: () => apiRequest('/products/match/candidates'),
   match: (body) => apiRequest('/products/match', { method: 'POST', body }),
   confirmMatch: (id, body) => apiRequest(`/products/match/${id}/confirm`, { method: 'POST', body }),
+  retrainMatcher: (body = { includeSyntheticPrior: true }) =>
+    apiRequest('/products/match/retrain', { method: 'POST', body }),
+  backfillEmbeddings: (body = { sync: true, force: false }) =>
+    apiRequest('/products/embeddings/backfill', { method: 'POST', body }),
   merge: (body) => apiRequest('/products/merge', { method: 'POST', body }),
 };
 

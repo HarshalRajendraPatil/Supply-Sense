@@ -9,6 +9,14 @@
  * override low-confidence fields rather than typing the entire form from scratch.
  */
 import { CURRENCIES, PRODUCT_UNITS } from '@supplysense/contracts';
+import {
+  evaluateProductAttributes,
+  matchQueriesHybrid,
+} from './productMatching.service.js';
+import {
+  loadOrgFeedbackContext,
+  normalizeDescriptionKey,
+} from './productMatchingFeedback.service.js';
 
 const SUPPLIER_FUZZY_THRESHOLD = 0.68;
 const SUPPLIER_CANDIDATE_THRESHOLD = 0.25;
@@ -631,6 +639,9 @@ export function buildAutoFillExtraction({
 
 /**
  * Loads tenant-scoped catalog records from MongoDB and resolves structured NLP entities.
+ * When `aiClient` is enabled, any line items left unmatched (or low-confidence) after
+ * deterministic passes are refined via ONE batch `all-MiniLM-L6-v2` hybrid match call,
+ * strictly blocking auto-links on model/unit/numeric-spec conflicts.
  */
 export async function resolveDocumentEntitiesFromCatalog({
   organizationId,
@@ -639,6 +650,10 @@ export async function resolveDocumentEntitiesFromCatalog({
   documentType = 'invoice',
   defaultCurrency = 'INR',
   models,
+  aiClient = null,
+  sourceDocumentId = null,
+  correlationId = '',
+  logger = null,
 }) {
   const [suppliers, products, supplierProducts, purchaseOrders, warehouses] = await Promise.all([
     typeof models.Supplier?.find === 'function'
@@ -648,7 +663,7 @@ export async function resolveDocumentEntitiesFromCatalog({
       : Promise.resolve([]),
     typeof models.Product?.find === 'function'
       ? models.Product.find({ organizationId })
-          .select('sku canonicalName modelNumber baseUnit standardCostMinor currency status')
+          .select('sku canonicalName brand modelNumber category description specifications baseUnit standardCostMinor currency status +embedding')
           .lean()
       : Promise.resolve([]),
     typeof models.SupplierProduct?.find === 'function'
@@ -666,7 +681,7 @@ export async function resolveDocumentEntitiesFromCatalog({
       : Promise.resolve([]),
   ]);
 
-  return buildAutoFillExtraction({
+  const result = buildAutoFillExtraction({
     entities,
     ocrRawText,
     documentType,
@@ -677,4 +692,352 @@ export async function resolveDocumentEntitiesFromCatalog({
     purchaseOrders,
     warehouses,
   });
+
+  // Chunk 3 semantic refinement + feedback active-learning + HARD conflict guard for ALL non-SKU lines
+  // (catches dangerous high-token-overlap mismatches like `230V` vs `24V` even when fuzzy >= 0.78,
+  // Python is offline, or the conflicting SKU falls outside `topK`!)
+  const getLineConflictNotes = (line, prod) => {
+    if (!prod) return [];
+    const attr = evaluateProductAttributes(
+      {
+        description: line.description,
+        sku: line.extractedSku || line.sku || '',
+        modelNumber: line.modelNumber || '',
+        brand: line.brand || '',
+        baseUnit: line.unit || '',
+      },
+      prod,
+    );
+    if (!attr.hasConflict) return [];
+    const notes = [];
+    if (attr.modelConflict) notes.push('model conflict');
+    if (attr.unitConflict) notes.push('unit conflict');
+    if (attr.numericSpecConflicts.length) notes.push(...attr.numericSpecConflicts.slice(0, 2));
+    return notes;
+  };
+
+  const lines = result.extraction.lineItems || [];
+  const EXACT_SKU_METHODS = new Set(['sku', 'sku_fuzzy', 'sku_in_description', 'supplier_sku']);
+  const semanticTargetIndices = [];
+  const semanticQueries = [];
+  for (let i = 0; i < lines.length; i += 1) {
+    const li = lines[i];
+    const needsSemantic = !li.productId || !EXACT_SKU_METHODS.has(li.matchMethod);
+    if (needsSemantic && li.productId) {
+      const preProd = products.find((p) => String(p._id || p.id) === String(li.productId));
+      const preConflicts = getLineConflictNotes(li, preProd);
+      if (preProd?.status === 'archived' || preConflicts.length > 0) {
+        const skuLabel = preProd?.sku || String(li.productId);
+        li.productId = null;
+        li.matchMethod = 'semantic_conflict';
+        li.matchConfidence = null;
+        li.conflictReason =
+          preProd?.status === 'archived'
+            ? `Blocked auto-link to archived SKU ${skuLabel}`
+            : `Blocked auto-link to ${skuLabel}: ${preConflicts.join(', ')}`;
+      }
+    }
+    if (needsSemantic && String(li.description || '').trim().length >= 3) {
+      semanticTargetIndices.push(i);
+      semanticQueries.push({
+        queryId: `line-${i}`,
+        description: li.description,
+        sku: li.extractedSku || '',
+        baseUnit: li.unit || '',
+      });
+    }
+  }
+
+  const feedbackCtx =
+    semanticQueries.length > 0 && (models.ProductMatchFeedback || models.ProductMatchModelState)
+      ? await loadOrgFeedbackContext({
+          ProductMatchFeedback: models.ProductMatchFeedback,
+          ProductMatchModelState: models.ProductMatchModelState,
+          organizationId,
+          descriptions: semanticQueries.map((q) => q.description),
+        })
+      : { positiveByDesc: new Map(), rejectedKeys: new Set(), modelState: null, rerankerPayload: null };
+
+  if (
+    semanticQueries.length > 0 &&
+    aiClient &&
+    typeof aiClient.isMatchingEnabled === 'function' &&
+    aiClient.isMatchingEnabled() &&
+    products.length > 0
+  ) {
+    const batchRes = await matchQueriesHybrid({
+      Product: models.Product,
+      aiClient,
+      organizationId,
+      queries: semanticQueries,
+      catalogPreloaded: products,
+      topK: 6,
+      minScore: 0.28,
+      reranker: feedbackCtx.rerankerPayload,
+      persistMissingEmbeddings: true,
+      correlationId,
+      logger,
+    });
+
+    const isSemanticEngine = batchRes.matchingEngine === 'hybrid_minilm_v2_and_attributes';
+    let semanticMatched = 0;
+    let learnedMatched = 0;
+    let semanticConflicts = 0;
+
+    for (let qi = 0; qi < semanticTargetIndices.length; qi += 1) {
+      const lineIdx = semanticTargetIndices[qi];
+      const li = lines[lineIdx];
+      const normDesc = normalizeDescriptionKey(li.description);
+      const positiveHint = feedbackCtx.positiveByDesc.get(normDesc) || null;
+      const cands = batchRes.results?.[qi]?.candidates || [];
+      if (cands.length === 0 && !positiveHint) continue;
+
+      const top = cands[0] || null;
+      const linkedCand = li.productId
+        ? cands.find((c) => String(c.productId) === String(li.productId))
+        : null;
+      const plausibleConflict = cands.find(
+        (c) =>
+          c.attributeMatchStatus === 'conflict' &&
+          ((c.semanticSimilarity ?? 0) >= 0.55 || c.tokenSimilarity >= 0.45),
+      );
+
+      // Show only plausible non-rejected suggestions (never 0% unrelated noise)
+      const pillList = cands
+        .filter((c) => {
+          if (feedbackCtx.rejectedKeys.has(`${normDesc}::${c.productId}`)) return false;
+          return (
+            (c.compositeScore ?? 0) >= 0.30 ||
+            (c.attributeMatchStatus === 'conflict' && (c.semanticSimilarity ?? 0) >= 0.55)
+          );
+        })
+        .sort((a, b) => (b.semanticSimilarity ?? b.compositeScore ?? 0) - (a.semanticSimilarity ?? a.compositeScore ?? 0))
+        .slice(0, 3)
+        .map((c) => ({
+          id: c.productId,
+          sku: c.sku,
+          canonicalName: c.canonicalName,
+          score: Number((c.compositeScore ?? c.semanticSimilarity ?? 0).toFixed(3)),
+        }));
+
+      const matchedFuzzyConflict = linkedCand?.attributeMatchStatus === 'conflict';
+      const unmatchedConflict = !li.productId && Boolean(plausibleConflict);
+
+      if (unmatchedConflict || matchedFuzzyConflict) {
+        const targetConflict = matchedFuzzyConflict ? linkedCand : plausibleConflict;
+        // Hard safety gate: NEVER silently auto-link conflicting model/unit/voltage/size
+        const conflictNotes = [];
+        if (targetConflict.attributeEvidence?.modelConflict) conflictNotes.push('model conflict');
+        if (targetConflict.attributeEvidence?.unitConflict) conflictNotes.push('unit conflict');
+        if (targetConflict.attributeEvidence?.numericSpecConflicts?.length) {
+          conflictNotes.push(...targetConflict.attributeEvidence.numericSpecConflicts.slice(0, 2));
+        }
+        li.productId = null;
+        li.matchMethod = 'semantic_conflict';
+        li.matchConfidence = null;
+        li.semanticSimilarity = targetConflict.semanticSimilarity;
+        li.conflictReason = `Blocked auto-link to ${targetConflict.sku}: ${conflictNotes.join(', ') || 'spec mismatch'}`;
+        li.candidates = pillList;
+        semanticConflicts += 1;
+
+        // Surface conflict line item into Match Candidates queue for centralized review
+        if (
+          sourceDocumentId &&
+          models.ProductMatchCandidate &&
+          typeof models.ProductMatchCandidate.findOneAndUpdate === 'function'
+        ) {
+          await models.ProductMatchCandidate.findOneAndUpdate(
+            {
+              organizationId,
+              normalizedDescription: normDesc,
+              candidateProductId: targetConflict.productId,
+              decisionStatus: 'pending',
+            },
+            {
+              $set: {
+                sourceDescription: li.description,
+                normalizedDescription: normDesc,
+                sourceDocumentId,
+                semanticSimilarity: targetConflict.semanticSimilarity,
+                tokenSimilarity: targetConflict.tokenSimilarity,
+                attributeScore: targetConflict.attributeScore ?? 0,
+                compositeScore: targetConflict.compositeScore ?? 0,
+                modelProbability: targetConflict.modelProbability ?? null,
+                matchingEngine: batchRes.matchingEngine,
+                reasoning: targetConflict.reasoning || li.conflictReason,
+                attributeMatchStatus: 'conflict',
+                attributeEvidence: targetConflict.attributeEvidence || {},
+                matchClassification: targetConflict.matchClassification || 'uncertain',
+              },
+              $setOnInsert: {
+                organizationId,
+                candidateProductId: targetConflict.productId,
+                decisionStatus: 'pending',
+              },
+            },
+            { upsert: true, new: true },
+          ).catch(() => {});
+        }
+        continue;
+      }
+
+      // Apply verified positive human feedback (confirmed/corrected/approved) ONLY if the
+      // product is active (not archived) and passes deterministic hard-conflict vetoes
+      // even when the remembered SKU fell outside `topK`.
+      if (positiveHint) {
+        const hintCand = cands.find((c) => String(c.productId) === String(positiveHint.productId));
+        const matchedProd = products.find((p) => String(p._id || p.id) === String(positiveHint.productId));
+        if (
+          matchedProd &&
+          matchedProd.status !== 'archived' &&
+          (!hintCand || hintCand.attributeMatchStatus !== 'conflict') &&
+          getLineConflictNotes(li, matchedProd).length === 0
+        ) {
+          li.productId = String(matchedProd._id || matchedProd.id);
+          li.matchMethod = 'learned_feedback';
+          li.matchConfidence = 0.96;
+          li.semanticSimilarity = hintCand?.semanticSimilarity ?? li.semanticSimilarity ?? null;
+          li.confidence = Number(Math.min(li.confidence ?? 0.96, 0.96).toFixed(4));
+          li.conflictReason = '';
+          li.candidates = pillList.filter((c) => c.id !== li.productId);
+          if (matchedProd.baseUnit && li.unit === 'unit') li.unit = matchedProd.baseUnit;
+          learnedMatched += 1;
+          continue;
+        }
+      }
+
+      // Never auto-link a pair explicitly rejected before by a human reviewer
+      const effectiveTop = cands.find(
+        (c) => !feedbackCtx.rejectedKeys.has(`${normDesc}::${c.productId}`),
+      ) || null;
+      if (li.productId && feedbackCtx.rejectedKeys.has(`${normDesc}::${li.productId}`)) {
+        li.productId = null;
+        li.matchMethod = 'feedback_rejected';
+        li.matchConfidence = null;
+        li.conflictReason = 'Previously rejected by reviewer — select SKU manually.';
+        li.candidates = pillList;
+        continue;
+      }
+
+      const candidateForAuto = effectiveTop || top;
+      const canAutoLink =
+        isSemanticEngine &&
+        candidateForAuto &&
+        !feedbackCtx.rejectedKeys.has(`${normDesc}::${candidateForAuto.productId}`) &&
+        candidateForAuto.attributeMatchStatus !== 'conflict' &&
+        (candidateForAuto.matchClassification === 'high_confidence' ||
+          candidateForAuto.matchClassification === 'possible_match');
+
+      if (canAutoLink) {
+        const shouldReplace =
+          !li.productId ||
+          (li.matchMethod.includes('fuzzy') &&
+            Number(candidateForAuto.compositeScore || 0) > Number(li.matchConfidence || 0) + 0.05);
+        if (shouldReplace) {
+          const matchedProd = products.find((p) => String(p._id || p.id) === String(candidateForAuto.productId));
+          li.productId = candidateForAuto.productId;
+          li.matchMethod = 'semantic_minilm';
+          li.matchConfidence = Number((candidateForAuto.compositeScore || 0).toFixed(4));
+          li.semanticSimilarity = candidateForAuto.semanticSimilarity;
+          li.confidence = Number(Math.min(li.confidence ?? 0.9, candidateForAuto.compositeScore || 0.7).toFixed(4));
+          li.conflictReason = '';
+          li.candidates = pillList.filter((c) => c.id !== candidateForAuto.productId);
+          if (matchedProd?.baseUnit && li.unit === 'unit') {
+            li.unit = matchedProd.baseUnit;
+          }
+          semanticMatched += 1;
+        }
+      } else if (!li.productId && candidateForAuto) {
+        li.semanticSimilarity = candidateForAuto.semanticSimilarity;
+        li.candidates = pillList;
+        // Surface plausible unmatched document line item in Match Candidates for human review
+        if (
+          sourceDocumentId &&
+          models.ProductMatchCandidate &&
+          typeof models.ProductMatchCandidate.findOneAndUpdate === 'function' &&
+          ((candidateForAuto.compositeScore ?? 0) >= 0.28 || (candidateForAuto.semanticSimilarity ?? 0) >= 0.45)
+        ) {
+          await models.ProductMatchCandidate.findOneAndUpdate(
+            {
+              organizationId,
+              normalizedDescription: normDesc,
+              candidateProductId: candidateForAuto.productId,
+              decisionStatus: 'pending',
+            },
+            {
+              $set: {
+                sourceDescription: li.description,
+                normalizedDescription: normDesc,
+                sourceDocumentId,
+                semanticSimilarity: candidateForAuto.semanticSimilarity,
+                tokenSimilarity: candidateForAuto.tokenSimilarity,
+                attributeScore: candidateForAuto.attributeScore ?? 0,
+                compositeScore: candidateForAuto.compositeScore ?? 0,
+                modelProbability: candidateForAuto.modelProbability ?? null,
+                matchingEngine: batchRes.matchingEngine,
+                reasoning: candidateForAuto.reasoning || '',
+                attributeMatchStatus: candidateForAuto.attributeMatchStatus || 'unknown',
+                attributeEvidence: candidateForAuto.attributeEvidence || {},
+                matchClassification: candidateForAuto.matchClassification || 'uncertain',
+              },
+              $setOnInsert: {
+                organizationId,
+                candidateProductId: candidateForAuto.productId,
+                decisionStatus: 'pending',
+              },
+            },
+            { upsert: true, new: true },
+          ).catch(() => {});
+        }
+      }
+    }
+
+    const unmatchedCount = lines.filter((l) => !l.productId).length;
+    result.stats.lineItemsMatched = lines.length - unmatchedCount;
+    result.stats.semanticMatched = semanticMatched;
+    result.stats.learnedMatched = learnedMatched;
+    result.stats.semanticConflicts = semanticConflicts;
+    result.stats.matchingEngine = batchRes.matchingEngine;
+    result.stats.modelVersion = feedbackCtx.modelState?.version || null;
+
+    // Refresh partial unmatched issue & add conflict notice if needed
+    result.extraction.validationIssues = (result.extraction.validationIssues || []).filter(
+      (i) => i.code !== 'products_partially_unmatched',
+    );
+    if (lines.length > 0 && unmatchedCount > 0) {
+      result.extraction.validationIssues.push({
+        code: 'products_partially_unmatched',
+        severity: semanticConflicts > 0 ? 'warning' : 'info',
+        field: 'lineItems',
+        message: `${unmatchedCount} of ${lines.length} line item(s) still need manual SKU selection${semanticConflicts > 0 ? ` (${semanticConflicts} blocked due to attribute/spec conflict)` : ''}.`,
+      });
+    }
+    const lowConf = lines.some((li) => li.productId && li.matchConfidence < PRODUCT_REVIEW_THRESHOLD);
+    result.extraction.needsReview = Boolean(
+      entities?.needsReview || !result.supplierId || unmatchedCount > 0 || lowConf || semanticConflicts > 0,
+    );
+  } else if (semanticQueries.length > 0 && feedbackCtx.positiveByDesc.size > 0) {
+    // Even if Python AI is offline, apply verified positive feedback aliases ONLY for
+    // active products that pass deterministic hard-conflict checks (model/unit/numeric specs).
+    for (const lineIdx of semanticTargetIndices) {
+      const li = lines[lineIdx];
+      const normDesc = normalizeDescriptionKey(li.description);
+      const positiveHint = feedbackCtx.positiveByDesc.get(normDesc);
+      if (positiveHint && !li.productId) {
+        const matchedProd = products.find((p) => String(p._id || p.id) === String(positiveHint.productId));
+        if (
+          matchedProd &&
+          matchedProd.status !== 'archived' &&
+          getLineConflictNotes(li, matchedProd).length === 0
+        ) {
+          li.productId = String(matchedProd._id || matchedProd.id);
+          li.matchMethod = 'learned_feedback';
+          li.matchConfidence = 0.94;
+          li.conflictReason = '';
+        }
+      }
+    }
+  }
+
+  return result;
 }

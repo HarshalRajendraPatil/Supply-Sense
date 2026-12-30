@@ -9,6 +9,9 @@ import {
   OutboxEvent,
   ProcessingJob,
   Product,
+  ProductMatchCandidate,
+  ProductMatchFeedback,
+  ProductMatchModelState,
   PurchaseOrder,
   Quotation,
   Supplier,
@@ -18,6 +21,10 @@ import {
 import { buildAiClientFromEnv } from '../../services/aiClient.service.js';
 import { recordAuditLog } from '../../services/audit.service.js';
 import { resolveDocumentEntitiesFromCatalog } from '../../services/documentEntityResolver.service.js';
+import {
+  recordDocumentApprovalFeedback,
+  retrainOrgRerankerModel,
+} from '../../services/productMatchingFeedback.service.js';
 import { emitJobEvent } from '../../services/jobStream.service.js';
 import { createNotification, queueAlertEmail } from '../../services/notification.service.js';
 import { isQueueConfigured } from '../../services/queue.service.js';
@@ -467,7 +474,19 @@ export async function autoFillDocumentFromOcr({
     ocrRawText: ocrObj.rawText || '',
     documentType: doc.documentType || 'invoice',
     defaultCurrency: org?.defaultCurrency || 'INR',
-    models: { Supplier, Product, SupplierProduct, PurchaseOrder, Warehouse },
+    models: {
+      Supplier,
+      Product,
+      SupplierProduct,
+      PurchaseOrder,
+      Warehouse,
+      ProductMatchCandidate,
+      ProductMatchFeedback,
+      ProductMatchModelState,
+    },
+    aiClient,
+    sourceDocumentId: doc._id,
+    correlationId,
   });
 
   doc.extraction = resolved.extraction;
@@ -585,8 +604,16 @@ export async function approveDocumentToTarget({
 
     await applyExtractionPatchInSession({ doc, payload, organizationId, userId, session });
 
-    const finishJobs = () =>
-      ProcessingJob.updateMany(
+    const finishJobs = async () => {
+      await recordDocumentApprovalFeedback({
+        ProductMatchFeedback,
+        Product,
+        organizationId,
+        lineItems: doc.extraction?.lineItems || [],
+        reviewedByUserId: userId,
+        session,
+      });
+      return ProcessingJob.updateMany(
         {
           organizationId,
           entityType: 'document',
@@ -596,6 +623,7 @@ export async function approveDocumentToTarget({
         { $set: { status: 'completed', completedAt: new Date() } },
         { session },
       );
+    };
 
     // 1. Purchase Order document -> Draft PO in Procurement -> Purchase Orders
     if (doc.documentType === 'purchase_order') {
@@ -985,6 +1013,18 @@ export async function approveDocumentToTarget({
 
   for (const alert of txResult.pendingAlerts || []) {
     await queueAlertEmail(alert);
+  }
+  // Fire-and-forget retrain so approved document line mappings improve future OCR+NLP matching
+  if (env.aiMatchingConfigured) {
+    const aiClient = buildAiClientFromEnv(env);
+    retrainOrgRerankerModel({
+      ProductMatchFeedback,
+      ProductMatchModelState,
+      aiClient,
+      organizationId,
+      trainedByUserId: userId,
+      correlationId,
+    }).catch(() => {});
   }
   const { pendingAlerts: _ignored, ...publicResult } = txResult;
   return publicResult;

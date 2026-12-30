@@ -107,7 +107,11 @@ class DocumentOcrPipeline:
 
     def _get_ocr_backend(self) -> OcrBackend:
         if self._ocr_backend is None:
-            self._ocr_backend = create_ocr_backend(self._settings.ocr_engine)
+            self._ocr_backend = create_ocr_backend(
+                self._settings.ocr_engine,
+                rec_model_path=self._settings.ocr_rec_model_path,
+                rec_keys_path=self._settings.ocr_rec_keys_path,
+            )
         return self._ocr_backend
 
     def _process_image_array(
@@ -256,7 +260,10 @@ class DocumentOcrPipeline:
                             image_coverage_ratio=insp.image_coverage_ratio,
                             raw_text=raw_text,
                             avg_confidence=avg_conf,
-                            needs_review=(avg_conf < self._settings.ocr_min_confidence_review_flag),
+                            needs_review=(
+                                (not lines)
+                                or (avg_conf < self._settings.ocr_min_confidence_review_flag)
+                            ),
                             lines=lines,
                             regions=regions,
                             tables=tables,

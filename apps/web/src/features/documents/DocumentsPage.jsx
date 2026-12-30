@@ -92,7 +92,19 @@ export function DocumentsPage() {
         ...(debouncedSearch ? { search: debouncedSearch } : {}),
       });
       if (reqId !== docsReqRef.current) return;
-      setDocs(dRes.items || []);
+      const items = dRes.items || [];
+      setDocs(items);
+      // Keep an open DocumentReviewModal in sync when a queued/processing doc finishes OCR/NLP via SSE.
+      setReviewDoc((prev) => {
+        if (!prev) return prev;
+        const fresh = items.find((item) => item.id === prev.id);
+        if (!fresh) return prev;
+        const wasInFlight = ['pending', 'queued', 'processing'].includes(prev.processingStatus);
+        if (wasInFlight && fresh.processingStatus !== prev.processingStatus) {
+          return fresh;
+        }
+        return prev;
+      });
       if (dRes.pagination) setPagination(dRes.pagination);
     } catch (err) {
       if (reqId !== docsReqRef.current) return;
